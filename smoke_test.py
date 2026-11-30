@@ -794,7 +794,7 @@ def _():
         })()
         assert selenium_scraper.fetch_one(driver, "AAPL") == (None, expected), (message, "selenium")
 
-        apage = type("Page", (), {"goto": staticmethod(afailing(message))})()
+        apage = type("Page", (_PpPage,), {"goto": staticmethod(afailing(message))})()
         loop = asyncio.new_event_loop()
         try:
             got = loop.run_until_complete(puppeteer_scraper.fetch_one_async(apage, "AAPL"))
@@ -1453,32 +1453,46 @@ class _PwPage:
         pass
 
 
+import asyncio  # noqa: E402 — the pyppeteer fakes below need a loop
+
+
 class _PpResponse:
-    def __init__(self, doc):
+    def __init__(self, doc, frame):
         self.status, self.url, self._body = doc.status, doc.url, doc.body
+        self.request = type("Req", (), {"resourceType": "document", "frame": frame})()
 
     async def text(self):
         return self._body
 
 
 class _PpPage:
-    """pyppeteer page: goto() answers the first document; each
-    waitForNavigation() the next one, or times out."""
+    """pyppeteer page: goto() fires a response event per document in
+    `docs` and returns the last one; `late` documents arrive after goto()
+    has returned None (the race seen live over the Scraping Browser)."""
 
-    def __init__(self, *docs):
-        self.docs, self.visited = list(docs), []
-        self.url = docs[0].url if docs else ""
+    def __init__(self, *docs, late=(), stale=()):
+        self.docs, self.late, self.stale, self.visited = list(docs), list(late), list(stale), []
+        self.handlers, self.mainFrame = [], object()
+        self.url = docs[-1].url if docs else ""
+
+    def on(self, event, handler):
+        self.handlers.append(handler)
+
+    def remove_listener(self, event, handler):
+        self.handlers.remove(handler)
+
+    def _emit(self, doc):
+        for handler in list(self.handlers):
+            handler(_PpResponse(doc, self.mainFrame))
 
     async def goto(self, url, *args, **kwargs):
         self.visited.append(url)
-        return _PpResponse(self.docs.pop(0)) if self.docs else None
-
-    async def waitForNavigation(self, *args, **kwargs):  # noqa: N802 — pyppeteer's name
-        if not self.docs:
-            raise TimeoutError("Navigation Timeout Exceeded")
-        doc = self.docs.pop(0)
-        self.url = doc.url
-        return _PpResponse(doc)
+        for doc in self.stale + self.docs:
+            self._emit(doc)
+        loop = asyncio.get_event_loop()
+        for i, doc in enumerate(self.late):
+            loop.call_later(0.2 * (i + 1), self._emit, doc)
+        return _PpResponse(self.docs[-1], self.mainFrame) if self.docs else None
 
 
 class _Driver:
@@ -1529,6 +1543,25 @@ def _run_engines(*docs):
     for m, v in saved.items():
         m.CHALLENGE_SETTLE_S = v
     return out
+
+
+@check("pyppeteer: a goto() that resolves on the previous page's own same-document navigation (None, live "
+       "2026-11-30) still reads this ticker's document when it arrives, and ignores the previous page's")
+def _():
+    good = _page("tipranks_aapl_stock_analysis.html")
+    previous = _FakeDoc(200, _page("tipranks_brkb_stock_analysis.html"),
+                        url="https://www.tipranks.com/stocks/brk.b/stock-analysis")
+    page = _PpPage(late=[_FakeDoc(200, good)], stale=[previous])
+    rating, kind = asyncio.new_event_loop().run_until_complete(puppeteer_scraper.fetch_one_async(page, "AAPL"))
+    assert kind is None and rating.ticker == "AAPL" and rating.analyst_count == 29, (kind, rating)
+    saved = puppeteer_scraper.NAV_TIMEOUT_MS
+    puppeteer_scraper.NAV_TIMEOUT_MS = 300
+    try:
+        page = _PpPage(stale=[previous])  # nothing for this ticker ever arrives
+        assert asyncio.new_event_loop().run_until_complete(
+            puppeteer_scraper.fetch_one_async(page, "AAPL")) == (None, "remote_api_error")
+    finally:
+        puppeteer_scraper.NAV_TIMEOUT_MS = saved
 
 
 @check("a served page whose state no longer yields the ticker is a parser failure in every engine; the site's not-found page is still 'not found'")

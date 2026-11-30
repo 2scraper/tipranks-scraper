@@ -43,6 +43,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 
 try:
     from pyppeteer import connect as pyppeteer_connect
@@ -199,40 +200,72 @@ async def _enable_scraping_browser_auto_solve(page) -> None:
         log.warning("Captcha.setAutoSolve unavailable on this CDP session (continuing without it): %s", exc)
 
 
+async def _document_body(doc) -> str:
+    try:
+        return await doc[2]
+    except Exception:  # noqa: BLE001 — a body the browser already dropped
+        return ""
+
+
 async def fetch_one_async(page, ticker: str) -> Tuple[Optional[TickerRating], Optional[str]]:
     """Same contract as playwright_scraper.fetch_one: (rating_or_None,
     error_kind), never raises. Opens the ticker page and reads its
     document's HTTP body (the page's own script removes the embedded state
-    from the DOM once it has run, so page.content() never has it). A
+    from the DOM once it has run, so page.content() never has it).
+
+    The document is taken from the page's `response` events, never from
+    goto()'s return value: the page makes a same-document navigation of
+    its own shortly after loading, and a goto() issued meanwhile resolved
+    on THAT one — None, with page.url still the previous ticker's (live
+    over the Scraping Browser, 2026-11-30: every ticker after the first
+    came back empty). Only documents for this ticker's path count. A
     Cloudflare challenge gets CHALLENGE_SETTLE_S to clear itself: it
-    reloads the page when it does, and that navigation's document is read
-    instead."""
+    reloads the page when it does, and the newest document is read."""
     url = ticker_page_url(ticker)
+    path = urlparse(url).path
+    docs: List[tuple] = []
+
+    def on_response(response) -> None:
+        try:
+            request = response.request
+            if request.resourceType != "document" or request.frame is not page.mainFrame:
+                return
+            if urlparse(response.url).path.lower() != path:
+                return
+            docs.append((response.status, response.url, asyncio.ensure_future(response.text())))
+        except Exception:  # noqa: BLE001 — never let an event handler raise
+            return
+
+    page.on("response", on_response)
     try:
-        response = await page.goto(url, {"waitUntil": "domcontentloaded", "timeout": NAV_TIMEOUT_MS})
-        status = response.status if response is not None else None
-        body = await response.text() if response is not None else ""
-        deadline = time.monotonic() + CHALLENGE_SETTLE_S
-        while ROUTER_STATE_MARKER not in body and looks_blocked(status, page.url, body):
-            remaining_ms = int((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
+        try:
+            await page.goto(url, {"waitUntil": "domcontentloaded", "timeout": NAV_TIMEOUT_MS})
+        except Exception as exc:
+            if is_proxy_dead_error(str(exc)):
+                return None, "proxy_dead"
+            log.warning("Could not fetch %s: %s", ticker, _first_line(exc))
+            return None, "remote_api_error"
+        started = time.monotonic()
+        while True:
+            if docs:
+                status, doc_url, _ = docs[-1]
+                body = await _document_body(docs[-1])
+                if ROUTER_STATE_MARKER in body or not looks_blocked(status, doc_url, body):
+                    break
+                if time.monotonic() - started >= CHALLENGE_SETTLE_S:
+                    break
+            elif time.monotonic() - started >= NAV_TIMEOUT_MS / 1000:
                 break
-            try:
-                response = await page.waitForNavigation(
-                    {"waitUntil": "domcontentloaded", "timeout": remaining_ms}
-                )
-            except Exception:  # noqa: BLE001 — pyppeteer's TimeoutError: it did not clear
-                break
-            if response is not None:
-                status = response.status
-                body = await response.text()
-    except Exception as exc:
-        if is_proxy_dead_error(str(exc)):
-            return None, "proxy_dead"
-        log.warning("Could not fetch %s: %s", ticker, _first_line(exc))
+            await asyncio.sleep(0.25)
+    finally:
+        page.remove_listener("response", on_response)
+
+    if not docs:
+        log.warning("%s: no document arrived for %s", ticker, url)
         return None, "remote_api_error"
+    status, doc_url, _ = docs[-1]
     return read_ticker_page(
-        body, ticker, status=status, url=page.url,
+        await _document_body(docs[-1]), ticker, status=status, url=doc_url,
         source_url=url, scraped_at=_now_iso(),
     )
 
