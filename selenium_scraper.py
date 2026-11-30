@@ -105,8 +105,9 @@ def _cdp_endpoint_has_credentials(cdp_endpoint: str) -> bool:
 
 # Reads the document back from inside the page once it has settled. The
 # page's own script removes the inline state from the DOM after running it,
-# so page_source never has it; `force-cache` lets Chrome answer from the
-# copy it just loaded instead of downloading the page a second time.
+# so page_source never has it. `force-cache` lets Chrome answer from its
+# cache when it kept the page; otherwise this is a second request for it
+# (it was, in a local test with a self-signed certificate).
 _READ_DOCUMENT_JS = """
 const done = arguments[arguments.length - 1];
 fetch(location.href, {cache: "force-cache", credentials: "same-origin"})

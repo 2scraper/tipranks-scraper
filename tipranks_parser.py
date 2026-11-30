@@ -15,7 +15,8 @@ The data source (since November 2026)
 - The page's own JavaScript REMOVES that script from the DOM once it has
   run, so a rendered DOM (page.content(), page_source) never has it: the
   engines read the HTTP body of the document instead (Selenium, which
-  cannot, re-reads it with an in-page fetch from the browser cache).
+  cannot, re-reads it with an in-page fetch: a second request for the page
+  unless the browser's cache answers it).
 - `state.matches` lists the matched routes. The stock route's match has
   `l` (loader data) with `shell.profile` (name, currency, price,
   `smartScore`, `analystConsensus` {buy, hold, sell, total, priceTarget,

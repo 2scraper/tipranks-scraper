@@ -354,7 +354,7 @@ API's own `errorCode`.
 - **Selenium**: chromedriver exposes neither the status nor the body, so
   `selenium_scraper.py` waits for the challenge markers to go away, then
   re-reads the document with an in-page `fetch(location.href, {cache:
-  "force-cache"})` (normally answered from the browser's cache). `--cdp-endpoint` is refused outright when it carries credentials
+  "force-cache"})`: a second request for the page unless Chrome's cache answers it (in a local test with a self-signed certificate it did not, so count on two). `--cdp-endpoint` is refused outright when it carries credentials
   — see "2Captcha toolkit" above.
 - **Puppeteer (legacy/experimental)**: pyppeteer is effectively unmaintained.
   Confirmed live on a real Apple Silicon Mac — pyppeteer's
