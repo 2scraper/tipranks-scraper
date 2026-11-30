@@ -221,7 +221,31 @@ and Puppeteer live checks remain an explicit release checklist item.
 
 ## Live pass, 2026-11-30 (the page route)
 
-LIVE_PASS_PLACEHOLDER
+From GitHub Actions runners (datacentre IPs) on branch
+`fix/ticker-page-source`, through the repository's stored
+`TIPRANKS_CDP_ENDPOINT` (a 2Captcha Scraping Browser session) unless
+stated. Tickers: AAPL, BRK.B, MSFT, GOOGL, and the unknown ZZZQXV/ZZZQXW.
+
+| Path | Result |
+|---|---|
+| `canary.yml` on 1de42c8: `canary-live`, Playwright over CDP, AAPL/MSFT/GOOGL | exit 0, `complete`, 3 rows with every core field, about 15 s |
+| `canary.yml` on 1de42c8: `canary-datacentre`, Playwright from the runner's IP | exit 3, `blocked` (Cloudflare managed challenge); robots.txt matches the capture |
+| Playwright over CDP, AAPL, ZZZQXV, BRK.B, ZZZQXW, MSFT | exit 0, `complete`, 3 rows; both unknown tickers completed with zero rows |
+| pyppeteer over CDP, same five, before 8749796 | exit 6: every ticker after the first came back as an empty document (`goto()` resolved on the previous page's own same-document navigation) |
+| pyppeteer over CDP, same five, on 8749796 | exit 0, `complete`, 3 rows; both unknown tickers completed with zero rows |
+| `--scraper-api`, AAPL (one call) | exit 0, `complete`, 1 row: the Scraper API's document still carries the page state |
+| Selenium from the runner's IP, AAPL | exit 3, `blocked` |
+| curl, headless and headful Chromium from a datacentre server, no proxy | Cloudflare managed challenge (403, Turnstile); headful did not clear in 40 s |
+| `TIPRANKS_PROXY` secret (residential proxy) | the proxy itself answered 407: not usable on this date, so no proxied run was made |
+
+Not live-tested: Selenium through Cloudflare (it cannot use a
+credentialed CDP endpoint, and no working proxy was available),
+`--scraper-api-cdp`, `--fingerprint`. All three engines were also run in
+a real Chromium 154 against a local HTTPS stand-in serving the captured
+documents (AAPL, BRK.B behind a challenge that clears after 1.5 s, the
+unknown ticker's 404, the retired JSON 404, a challenge that never
+clears): each returned a row, a row, `not_found`, `parser_failed`,
+`blocked` respectively.
 
 ## Live pass, 2026-10-19 (the retired payload.json route)
 
