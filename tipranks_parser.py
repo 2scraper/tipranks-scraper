@@ -570,6 +570,8 @@ def read_ticker_page(
         if looks_blocked(status, url, body):
             return None, "blocked"
         if not body or (status is not None and status >= 500):
+            log.warning("%s: HTTP %s from %s with %s", ticker, status, url or source_url,
+                        f"{len(body)} bytes and no page state" if body else "an empty document")
             return None, "remote_api_error"
         log.warning(
             "%s: HTTP %s from %s carries no page state for this ticker (%d bytes) — "
