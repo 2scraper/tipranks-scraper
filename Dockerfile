@@ -31,7 +31,7 @@ COPY output_writer.py tipranks_parser.py diff_runs.py \
 # smoke_test.py reads its fixtures off disk — leaving any out crashes the
 # build with a FileNotFoundError the moment it reaches that check, same
 # failure class as a missing .py module above.
-COPY tests/fixtures/*.json tests/fixtures/
+COPY tests/fixtures/*.html tests/fixtures/
 
 # .github/ci_checks.py (the credential scanner) is exercised by two
 # smoke_test.py checks below, but both skip cleanly when it's absent
