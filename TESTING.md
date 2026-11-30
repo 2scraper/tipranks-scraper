@@ -11,22 +11,26 @@ works against tipranks.com right now."
 
 ## What `smoke_test.py` covers
 
-- `tipranks_parser.find_ticker_record` picks the requested ticker out of
-  a payload's `models.stocks` list, never `stocks[0]` (that list also
-  carries unrelated sidebar entries).
-- When the ticker also appears in its own sidebar as a stub listed
-  before its full record, `find_ticker_record` takes the full one
-  (`tipranks_abnb_sidebar_stub_first.json`, trimmed from a live ABNB
-  payload). Found in a 503-ticker S&P 500 run on 2026-10-20: 55 tickers
-  had lost Smart Score and consensus to the stub.
-- `parse_payload` extracts every confirmed field correctly from a real
-  captured fixture (`tests/fixtures/tipranks_aapl_stock_analysis.json`),
-  and degrades gracefully — never crashes, never fabricates a value —
-  when a real payload has a price target but no consensus breakdown
-  (`tipranks_luv_sparse_consensus.json`), or no `analystRatings` at all
-  (`tipranks_gme_no_ratings.json`).
-- `humanize_consensus_id` formats every consensus id actually observed
-  live (`moderateBuy`, `strongBuy`, `neutral`, `moderateSell`).
+- `tipranks_parser.read_ticker_page` builds the row from the page's
+  router state, against fixtures cut from live captures of 2026-11-30
+  with `tools/page_fixture.py` (`tipranks_aapl_stock_analysis.html`,
+  `tipranks_brkb_stock_analysis.html`): every value it reads, percent
+  turned into fractions, and None — never invented — for every column
+  the page does not carry, for a missing block and for a wrong type.
+- Only the site's own not-found page is `not_found`
+  (`tipranks_zzzqxv_not_found.html`, the live HTTP 404 document's router
+  script kept verbatim, raw NUL separators included). The retired
+  `payload.json`'s JSON 404/400 is `parser_failed`, in the parser, in
+  every engine's `fetch_one`, and end to end through `main()` (three
+  tickers → exit 5, status `parser_failed`, not 4). Reverting the
+  classification to "any 404 is not found" fails two of these checks.
+- The router-state reader accepts the page's real syntax (bare `$R[n]`
+  references, `\x3C`, `\"`, `void 0`, array holes) and raises on anything
+  outside it (a `new Date(...)`, an unassigned reference, an unterminated
+  string), which is reported as `parser_failed`.
+- A Cloudflare challenge is `blocked`, also when it clears into the page
+  (two documents) the engines read the second; a challenge phrase inside
+  a served page's text does not make it a block.
 - `is_allowed()` re-derives its robots.txt answers from the captured text
   itself (longest-match-wins), not a hardcoded conclusion.
 - `output_writer.finish_run`'s outcome precedence
@@ -63,11 +67,6 @@ works against tipranks.com right now."
   anything else to `remote_api_error`. The relaunch itself needs a
   browser and was checked live: local `pproxy` relays (one with
   `--auth 0` and a password) behind two dead `127.0.0.1` ports.
-- Dividends, earnings and activity/sentiment columns: every value from
-  a live KO capture (`tipranks_ko_extras.json`, everything present,
-  including a declared next dividend), and None, not invented, for TSLA
-  (`tipranks_tsla_no_dividend.json`, no dividend, no insider activity)
-  and for a record with none of those blocks.
 - `--tickers-file` skips blank lines and `#` comments (whole-line and
   trailing) in all three engines, and a comments-only file is bad usage.
 - pyppeteer's `installed_chrome()` returns a Chrome/Chromium only on
@@ -98,7 +97,7 @@ works against tipranks.com right now."
   `TwoCaptchaClient.scrape_url` confirms the built connection URL
   actually carries the requested country/profile id, and that it stays
   `None` without the flag); that `--scraper-api` fetches
-  `ticker_payload_url()` directly, not the rendered page; a real fixture round-tripped
+  the ticker page; a real fixture round-tripped
   through a faked `--scraper-api` response reaches `EXIT_OK`; a
   Cloudflare block-marker body reaches `EXIT_BLOCKED` the same way;
   `_maybe_solve_captcha`'s documented no-op contract (no client/policy
@@ -112,8 +111,8 @@ proxy pool and multi-page pagination needs one, to reproduce a
 control-flow bug class that genuinely doesn't exist here — a single
 ticker fetch has no rotation/pagination state to get wrong). The engine
 scripts' actual browser-automation code (`page.goto`/`driver.get` of
-`payload.json`, per engine) is only proven by a real live
-run, below — `smoke_test.py` never launches a browser at all.
+the ticker page and reading its document back, per engine) is only proven
+by a real live run, below — `smoke_test.py` never launches a browser at all.
 
 The `EXIT_BLOCKED` path has now fired in a real, local (non-CI) headless
 Playwright run during a pre-release audit: an HTTP 403 Cloudflare JS
@@ -204,9 +203,9 @@ this site specifically, none of which has been exercised live yet.
         --scraper-api-country us --out /tmp/tipranks_scraper_api_cdp.json
     ```
 
-    Both verified live on 2026-10-19 (see "Live pass" below). Still
-    unexercised: whether `--scraper-api-cdp` solves a real Cloudflare
-    challenge on 2Captcha's side, since `payload.json` has not shown one.
+    Both verified live on 2026-10-19 against the old `payload.json`
+    route (see "Live pass" below); see "Live pass, 2026-11-30" for the
+    page route.
     `smoke_test.py` only proves the `cdpurl` gets built correctly and
     reaches `scraper_api_client.scrape_url` — against a fake response,
     not a real 2Captcha task.
@@ -220,7 +219,11 @@ image that builds and runs. Pull-request CI enforces the offline, import and
 Docker portions; the scheduled canary live-tests Playwright only. Selenium
 and Puppeteer live checks remain an explicit release checklist item.
 
-## Live pass, 2026-10-19
+## Live pass, 2026-11-30 (the page route)
+
+LIVE_PASS_PLACEHOLDER
+
+## Live pass, 2026-10-19 (the retired payload.json route)
 
 Run from a home Mac (Apple Silicon) behind a VPN, plus a 2Captcha US
 residential proxy, the user's own Scraping Browser endpoint and a 2Captcha

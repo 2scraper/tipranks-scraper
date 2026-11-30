@@ -92,16 +92,16 @@
 
 <div class="board">
   <div class="board-track">
-    <span class="delay">SAMPLE ROW — REAL CAPTURED DATA, ONE TICKER (AAPL)</span>
+    <span class="delay">SAMPLE ROW — REAL CAPTURED DATA, ONE TICKER (AAPL, 2026-11-30)</span>
     <span class="ontime">✓ AAPL Smart Score 7/10</span>
-    <span class="ontime">✓ AAPL consensus: Moderate Buy · 15 buy / 11 hold / 4 sell</span>
-    <span class="ontime">✓ AAPL price target avg $334.90 (range $245–$400)</span>
-    <span class="delay">⏱ current_price is best-effort — the payload can lag the live quote</span>
-    <span class="delay">SAMPLE ROW — REAL CAPTURED DATA, ONE TICKER (AAPL)</span>
+    <span class="ontime">✓ AAPL consensus: Moderate Buy · 15 buy / 8 hold / 6 sell</span>
+    <span class="ontime">✓ AAPL price target avg $343.69 (−4.1% upside)</span>
+    <span class="delay">⏱ current_price is the last session's price, not a live quote</span>
+    <span class="delay">SAMPLE ROW — REAL CAPTURED DATA, ONE TICKER (AAPL, 2026-11-30)</span>
     <span class="ontime">✓ AAPL Smart Score 7/10</span>
-    <span class="ontime">✓ AAPL consensus: Moderate Buy · 15 buy / 11 hold / 4 sell</span>
-    <span class="ontime">✓ AAPL price target avg $334.90 (range $245–$400)</span>
-    <span class="delay">⏱ current_price is best-effort — the payload can lag the live quote</span>
+    <span class="ontime">✓ AAPL consensus: Moderate Buy · 15 buy / 8 hold / 6 sell</span>
+    <span class="ontime">✓ AAPL price target avg $343.69 (−4.1% upside)</span>
+    <span class="delay">⏱ current_price is the last session's price, not a live quote</span>
   </div>
 </div>
 
@@ -123,13 +123,13 @@
     <div class="eyebrow">Open-source stock ticker forecast data</div>
     <h1>Free, public data.<br>No <span class="accent">login</span>, no credentials required.</h1>
     <p class="sub">
-      Open-source scraper for a tipranks.com stock ticker's forecast page.
-      Three engines, one documented output schema — Smart Score, the
-      analyst consensus (Buy/Hold/Sell), the price target, dividends,
-      earnings and insider, hedge fund and news sentiment, straight
-      from the page's own JSON API. Local-first by default; an opt-in
-      2Captcha toolkit (proxy, CDP session, Scraper API) is there for
-      when the site pushes back.
+      Open-source scraper for a tipranks.com stock ticker's stock-analysis
+      page. Three engines, one documented output schema — Smart Score, the
+      analyst consensus (Buy/Hold/Sell), the average price target, dividend
+      yield and earnings dates, read from the data the site's server embeds
+      in the page. Cloudflare challenges the page from datacentre IPs; an
+      opt-in 2Captcha toolkit (Scraping Browser CDP session, proxy, Scraper
+      API) is there for that.
     </p>
 
     <div class="signature">
@@ -142,8 +142,8 @@
         <text class="node-sub" x="100" y="77" text-anchor="middle">Playwright / Selenium / pyppeteer</text>
 
         <rect class="node-box" x="245" y="46" width="150" height="40" rx="6"/>
-        <text class="node-label" x="320" y="63" text-anchor="middle">stock-analysis/</text>
-        <text class="node-sub" x="320" y="77" text-anchor="middle">payload.json (real JSON API)</text>
+        <text class="node-label" x="320" y="63" text-anchor="middle">stock-analysis</text>
+        <text class="node-sub" x="320" y="77" text-anchor="middle">page state in the HTML</text>
 
         <rect class="node-box" x="460" y="46" width="170" height="40" rx="6"/>
         <text class="node-label" x="545" y="63" text-anchor="middle">TIPRANKS.COM</text>
@@ -193,8 +193,7 @@
     <div class="callout honest">
       <strong>Fastly + Cloudflare, and an unrendered reCAPTCHA.</strong>
       Two edge layers sit in front of tipranks.com, confirmed from real
-      response headers: Fastly (caching — the page up to 24h, the JSON
-      payload up to 5 minutes) and Cloudflare (a bot-management
+      response headers: Fastly (caching) and Cloudflare (a bot-management
       fingerprinting script on every page view). Google reCAPTCHA's
       script is also loaded on the page, present but never
       auto-rendered. Neither challenged the original research session, but
@@ -202,12 +201,13 @@
       challenge ("Just a moment...") on the page navigation, in a local
       headless Playwright run, after an earlier run had already completed
       successfully — behavior-triggered, not a first-request block. The
-      scraper reports that state as exit 3 and the daily live canary
+      scraper reports that state as exit 3 and the weekly live canary
       treats it as unavailable rather than leaving a misleading green
-      badge. No confirmed CAPTCHA widget has ever been found on this
-      site — <code>--proxy</code>/<code>--cdp-endpoint</code> (a 2Captcha
-      toolkit, opt-in, added after this block was observed) are this
-      project's own evidence-backed mitigations, not a confirmed bypass.
+      badge. Since November 2026 the page is a Cloudflare managed
+      challenge (Turnstile) for every datacentre client tried; on
+      2026-11-30 the 2Captcha Scraping Browser API
+      (<code>--cdp-endpoint</code>) got through it. This repository does
+      not solve that challenge locally.
       See <code>tipranks_parser.py</code>'s module docstring for the
       full detail.
     </div>

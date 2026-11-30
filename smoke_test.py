@@ -36,195 +36,162 @@ def check(name):
     return decorator
 
 
-def _load_fixture(name: str) -> dict:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-
-
 # --------------------------------------------------------------------------- #
 # tipranks_parser.py
 # --------------------------------------------------------------------------- #
-@check("find_ticker_record picks the requested ticker, not stocks[0]")
+def _page(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _read(name: str, ticker: str, status=200):
+    from tipranks_parser import read_ticker_page
+
+    return read_ticker_page(_page(name), ticker, status=status, source_url="x", scraped_at="x")
+
+
+# The retired endpoint's answer to every ticker since November 2026 (live
+# 2026-11-17 and 2026-11-30: AAPL, MSFT, TSLA).
+RETIRED_PAYLOAD_404 = '{"data":null,"error":"not found"}'
+
+
+@check("read_ticker_page extracts the AAPL row from the page's router state (live capture 2026-11-30)")
 def _():
-    from tipranks_parser import find_ticker_record
-
-    payload = _load_fixture("tipranks_aapl_stock_analysis.json")
-    record = find_ticker_record(payload, "aapl")  # lower-case on purpose
-    assert record is not None, "AAPL record not found"
-    assert record["_id"] == "AAPL"
-    assert find_ticker_record(payload, "adtn")["_id"] == "ADTN"
-    assert find_ticker_record(payload, "NOPE") is None
-
-
-@check("find_ticker_record picks the ticker's full record over its own sidebar stub listed first "
-       "(live 2026-10-20: 55 of the S&P 500, e.g. ABNB, lost Smart Score and consensus)")
-def _():
-    from tipranks_parser import find_ticker_record, parse_payload
-
-    payload = _load_fixture("tipranks_abnb_sidebar_stub_first.json")
-    ids = [s["_id"] for s in payload["models"]["stocks"]]
-    assert ids.count("ABNB") == 2 and "smartScore" not in payload["models"]["stocks"][ids.index("ABNB")], (
-        "fixture must keep the stub before the full record"
-    )
-    assert "smartScore" in find_ticker_record(payload, "ABNB")
-    row = parse_payload(payload, "ABNB", source_url="x", scraped_at="x")
-    assert row.smart_score == 10, row.smart_score
-    assert row.consensus_rating_id == "moderateBuy", row.consensus_rating_id
-    assert (row.analyst_count, row.buy_count, row.hold_count, row.sell_count) == (33, 22, 10, 1)
-    assert (row.price_target_high, row.price_target_low) == (220, 150)
-    assert row.current_price is not None
+    rating, kind = _read("tipranks_aapl_stock_analysis.html", "aapl")  # lower-case on purpose
+    assert kind is None and rating is not None, kind
+    assert rating.ticker == "AAPL" and rating.company_name == "Apple" and rating.currency == "USD"
+    assert (rating.smart_score, rating.smart_score_updated) == (7, "2026-11-25T00:00:00.000Z")
+    assert rating.consensus_rating_id == rating.consensus_rating_label == "Moderate Buy"
+    assert (rating.analyst_count, rating.buy_count, rating.hold_count, rating.sell_count) == (29, 15, 8, 6)
+    assert abs(rating.price_target_average - 343.6925) < 1e-9
+    assert abs(rating.price_target_upside - (-0.04141100016734535)) < 1e-12, "percent -> fraction"
+    assert (rating.current_price, rating.current_price_asof, rating.current_price_source) == (
+        358.54, "2026-11-27", "regular")
+    assert abs(rating.dividend_yield - 0.002984321660065823) < 1e-12
+    assert (rating.last_earnings_date, rating.next_earnings_date) == ("2026-11-02", "2027-02-04")
 
 
-@check("parse_payload extracts confirmed AAPL fields correctly")
-def _():
-    from tipranks_parser import parse_payload
-
-    payload = _load_fixture("tipranks_aapl_stock_analysis.json")
-    rating = parse_payload(
-        payload, "aapl", source_url="https://example/", scraped_at="2026-09-27T00:00:00Z"
-    )
-    assert rating is not None
-    assert rating.ticker == "AAPL"
-    assert rating.company_name == "Apple"
-    assert rating.smart_score == 7
-    assert rating.smart_score_updated == "2026-09-27T00:00:00.000Z"
-    assert rating.consensus_rating_id == "moderateBuy"
-    assert rating.consensus_rating_label == "Moderate Buy"
-    assert rating.analyst_count == 30
-    assert rating.buy_count == 15
-    assert rating.hold_count == 11
-    assert rating.sell_count == 4
-    assert abs(rating.price_target_average - 334.8982608695652) < 1e-9
-    assert rating.price_target_high == 400
-    assert rating.price_target_low == 245
-    assert rating.currency == "USD"
-    assert rating.best_consensus_rating_id == "moderateBuy"
-    assert rating.best_analyst_count == 23
-    assert rating.current_price == 319.97  # the "open" quote: the fixture carries no fresher price
-    assert rating.current_price_source == "open"
-
-
-@check("current_price is the freshest of quotes / prices.daily / stocks_extra daily history (live 2026-10-19: quotes were months stale)")
-def _():
-    from tipranks_parser import parse_payload
-
-    def rating(record, extra=None):
-        payload = {"models": {"stocks": [dict({"_id": "NVDA"}, **record)], "stocks_extra": extra or []}}
-        return parse_payload(payload, "NVDA", source_url="x", scraped_at="x")
-
-    stale_quote = {"quotes": {"tradeTime": "open", "open": {"price": 209.33, "lastTrade": "2026-07-27T08:36:45.000Z"}}}
-    daily = {"prices": {"daily": {"price": 214.13, "date": "2026-10-16T00:00:00.000Z"}}}
-    history = [{"_id": "NVDA", "prices": {"daily": [
-        {"date": "2026-10-15T00:00:00.000Z", "close": 217.23, "price": 217.23},
-        {"date": "2026-10-16T00:00:00.000Z", "close": 214.13, "price": 214.13},
-    ]}}]
-
-    r = rating(dict(stale_quote, **daily))
-    assert (r.current_price, r.current_price_source) == (214.13, "daily"), r
-    assert r.current_price_asof == "2026-10-16T00:00:00.000Z"
-    r = rating({}, history)  # LUV/BRK.B shape: no quotes, no prices on the record
-    assert (r.current_price, r.current_price_source) == (214.13, "daily_history"), r
-    fresh_quote = {"quotes": {"tradeTime": "open", "open": {"price": 215.0, "lastTrade": "2026-10-16T19:59:00.000Z"}}}
-    r = rating(dict(fresh_quote, **daily), history)
-    assert (r.current_price, r.current_price_source) == (215.0, "open"), r
-    r = rating({})
-    assert (r.current_price, r.current_price_asof, r.current_price_source) == (None, None, None)
-
-
-@check("parse_payload reads dividends, earnings, insider / hedge fund / investor activity and "
-       "news / blogger sentiment (live KO capture, 2026-10-20)")
-def _():
-    from tipranks_parser import parse_payload
-
-    row = parse_payload(_load_fixture("tipranks_ko_extras.json"), "KO", source_url="x", scraped_at="x")
-    assert (row.dividend_amount, row.dividend_frequency, row.dividend_annualized_payout) == (0.53, "quarterly", 2.1)
-    assert row.dividend_ex_date == "2026-09-15T00:00:00.000Z" and row.dividend_pay_date == "2026-10-01T00:00:00.000Z"
-    assert round(row.dividend_yield, 4) == 0.0253 and round(row.dividend_payout_ratio, 4) == 0.9204
-    assert (row.next_dividend_amount, row.next_dividend_ex_date) == (0.53, "2026-12-01T00:00:00.000Z")
-    assert (row.last_earnings_date, row.last_earnings_eps, row.last_earnings_eps_estimate) == (
-        "2026-07-28T00:00:00.000Z", 0.97, 0.932)
-    assert (row.next_earnings_date, row.next_earnings_time, row.next_earnings_eps_estimate) == (
-        "2026-10-27T00:00:00.000Z", "PreMarket", 0.881)
-    assert row.next_earnings_revenue_estimate == 12919928000
-    assert (row.insider_sentiment, row.insider_signal, round(row.insider_net_usd)) == ("veryNegative", 0.0342, -33647685)
-    assert (row.hedge_fund_sentiment, row.hedge_fund_signal, row.hedge_fund_net_shares) == ("positive", 0.6912, 3632264)
-    assert (row.investor_sentiment, row.investor_signal) == ("positive", 0.4073)
-    assert row.investor_change_7d > 0 and row.investor_change_30d > 0
-    assert (row.news_sentiment, row.news_sentiment_score, row.news_bullish_ratio) == ("veryPositive", 1, 1)
-    assert (row.news_articles_last_week, row.news_articles_weekly_average) == (55, 37)
-    assert (row.blogger_sentiment, row.blogger_opinion_count) == ("positive", 70)
-    assert round(row.blogger_bullish_ratio, 4) == 0.8143
-
-
-@check("the extra columns stay None, not invented, for a non-payer with no insider activity "
-       "(live TSLA capture) and for a record without any of those blocks (AAPL fixture)")
+@check("columns the stock-analysis page does not carry stay None, never invented")
 def _():
     from dataclasses import asdict
 
-    from tipranks_parser import parse_payload
+    rating, _ = _read("tipranks_aapl_stock_analysis.html", "AAPL")
+    row = asdict(rating)
+    absent = [
+        "price_target_high", "price_target_low", "best_consensus_rating_id",
+        "best_consensus_rating_label", "best_analyst_count", "best_buy_count", "best_hold_count",
+        "best_sell_count", "best_price_target_average", "dividend_amount", "dividend_ex_date",
+        "dividend_pay_date", "dividend_frequency", "dividend_annualized_payout",
+        "dividend_payout_ratio", "next_dividend_amount", "next_dividend_ex_date",
+        "next_dividend_pay_date", "last_earnings_eps", "last_earnings_eps_estimate",
+        "next_earnings_time", "next_earnings_eps_estimate", "next_earnings_revenue_estimate",
+        "insider_sentiment", "insider_signal", "insider_net_usd", "hedge_fund_sentiment",
+        "hedge_fund_signal", "hedge_fund_net_shares", "investor_sentiment", "investor_signal",
+        "investor_change_7d", "investor_change_30d", "news_sentiment", "news_sentiment_score",
+        "news_bullish_ratio", "news_articles_last_week", "news_articles_weekly_average",
+        "blogger_sentiment", "blogger_bullish_ratio", "blogger_opinion_count",
+    ]
+    assert all(row[k] is None for k in absent), {k: row[k] for k in absent if row[k] is not None}
 
-    row = parse_payload(_load_fixture("tipranks_tsla_no_dividend.json"), "TSLA", source_url="x", scraped_at="x")
-    dividend_cols = [k for k in asdict(row) if "dividend" in k]
-    assert len(dividend_cols) == 10 and all(getattr(row, k) is None for k in dividend_cols), dividend_cols
-    assert row.insider_sentiment is None and row.insider_signal is None
-    assert row.insider_net_usd == 0, "the site's own 0 for no insider activity"
-    assert row.next_earnings_time == "AfterHours" and row.hedge_fund_sentiment == "veryNegative"
 
-    row = asdict(parse_payload(_load_fixture("tipranks_aapl_stock_analysis.json"), "AAPL", source_url="x", scraped_at="x"))
-    extras = list(row)[list(row).index("dividend_amount"):]
-    assert len(extras) == 35 and all(row[k] is None for k in extras)
-
-
-@check("parse_payload degrades gracefully when consensus fields are absent")
+@check("a dotted ticker (BRK.B, live 2026-11-30) parses, and a non-payer's yield stays None")
 def _():
-    from tipranks_parser import parse_payload
-
-    payload = _load_fixture("tipranks_luv_sparse_consensus.json")
-    rating = parse_payload(
-        payload, "LUV", source_url="https://example/", scraped_at="2026-09-27T00:00:00Z"
-    )
-    assert rating is not None
-    assert rating.consensus_rating_id is None
-    assert rating.consensus_rating_label is None
-    assert rating.analyst_count is None
-    assert rating.buy_count is None
-    assert abs(rating.price_target_average - 51.07142857142857) < 1e-9
-    assert rating.current_price is None  # no quotes block in this fixture at all
-    assert rating.company_name == "Southwest Airlines"  # confirmed live, not a guess
+    rating, kind = _read("tipranks_brkb_stock_analysis.html", "brk.b")
+    assert kind is None, kind
+    assert rating.ticker == "BRK.B" and rating.company_name == "Berkshire Hathaway B"
+    assert (rating.analyst_count, rating.buy_count, rating.hold_count, rating.sell_count) == (2, 1, 1, 0)
+    assert rating.price_target_average == 628 and rating.smart_score == 7
+    assert rating.dividend_yield is None
 
 
-@check("parse_payload degrades gracefully when analystRatings is absent entirely")
+@check("the site's own not-found page (live: /stocks/zzzqxv/stock-analysis, HTTP 404) is the only not_found")
 def _():
-    from tipranks_parser import parse_payload
-
-    payload = _load_fixture("tipranks_gme_no_ratings.json")
-    rating = parse_payload(
-        payload, "gme", source_url="https://example/", scraped_at="2026-09-27T00:00:00Z"
-    )
-    assert rating is not None
-    assert rating.smart_score == 8
-    assert rating.consensus_rating_id is None
-    assert rating.price_target_average is None
-    assert rating.current_price is None
+    assert _read("tipranks_zzzqxv_not_found.html", "ZZZQXV", status=404) == (None, "not_found")
+    # The same document says nothing about another ticker.
+    assert _read("tipranks_zzzqxv_not_found.html", "AAPL", status=404) == (None, "parser_failed")
 
 
-@check("parse_payload returns None for a ticker not present in the payload")
+@check("the retired payload.json's JSON 404 is a parser failure, not 'ticker not found' (exit 5, not 4)")
 def _():
-    from tipranks_parser import parse_payload
+    from tipranks_parser import read_ticker_page
 
-    payload = _load_fixture("tipranks_aapl_stock_analysis.json")
-    assert parse_payload(payload, "MSFT", source_url="x", scraped_at="x") is None
+    for status in (404, 400):
+        assert read_ticker_page(
+            RETIRED_PAYLOAD_404, "AAPL", status=status, source_url="x", scraped_at="x"
+        ) == (None, "parser_failed")
 
 
-@check("humanize_consensus_id formats every confirmed live id correctly")
+@check("a page for a different ticker, or with no data for this one, is parser_failed")
 def _():
-    from tipranks_parser import humanize_consensus_id
+    assert _read("tipranks_aapl_stock_analysis.html", "MSFT") == (None, "parser_failed")
 
-    assert humanize_consensus_id("moderateBuy") == "Moderate Buy"
-    assert humanize_consensus_id("strongBuy") == "Strong Buy"
-    assert humanize_consensus_id("neutral") == "Neutral"
-    assert humanize_consensus_id("moderateSell") == "Moderate Sell"
-    assert humanize_consensus_id(None) is None
-    assert humanize_consensus_id("") is None
+
+@check("a Cloudflare challenge is blocked; a 5xx or an empty answer is a remote error")
+def _():
+    from tipranks_parser import read_ticker_page
+
+    challenge = "<html><head><title>Just a moment...</title><script>window._cf_chl_opt={cType: 'managed'}</script>"
+    assert read_ticker_page(challenge, "AAPL", status=403, source_url="x", scraped_at="x") == (None, "blocked")
+    assert read_ticker_page(challenge, "AAPL", status=200, source_url="x", scraped_at="x") == (None, "blocked")
+    assert read_ticker_page("", "AAPL", status=None, url="https://www.tipranks.com/x?__cf_chl_rt_tk=1",
+                            source_url="x", scraped_at="x") == (None, "blocked")
+    assert read_ticker_page("<html>oops</html>", "AAPL", status=502, source_url="x", scraped_at="x") == (
+        None, "remote_api_error")
+    assert read_ticker_page("", "AAPL", status=200, source_url="x", scraped_at="x") == (None, "remote_api_error")
+
+
+@check("a challenge marker inside a served page's text does not turn real data into a block")
+def _():
+    from tipranks_parser import read_ticker_page
+
+    html = _page("tipranks_aapl_stock_analysis.html").replace(
+        "</body>", "<p>Just a moment... said the CEO</p></body>")
+    rating, kind = read_ticker_page(html, "AAPL", status=200, source_url="x", scraped_at="x")
+    assert kind is None and rating.analyst_count == 29
+
+
+@check("the router-state reader handles the real page's syntax: bare $R[n] references, \\x3C, \\\" and holes")
+def _():
+    from tipranks_parser import RouterStateError, read_router_state
+
+    state = read_router_state(_page("tipranks_zzzqxv_not_found.html"))
+    routes = state["manifest"]["routes"]
+    assert "/stocks/$ticker/stock-analysis" in routes
+    text = '$_TSR.router=($R=>$R[0]={a:$R[1]=[1,,"x\\x3Cy\\"z\\u2019"],b:$R[1],"c-d":!0,e:void 0,f:-1.5e3})'
+    state = read_router_state(text)
+    assert state["a"] == [1, None, 'x<y"z’'] and state["b"] is state["a"]
+    assert state["c-d"] is True and state["e"] is None and state["f"] == -1500.0
+    assert read_router_state("<html>no state</html>") is None
+    for broken in ('$_TSR.router=($R=>$R[0]={a:$R[7]})', '$_TSR.router=($R=>$R[0]={a:new Date(0)})',
+                   '$_TSR.router=($R=>$R[0]={a:"unterminated'):
+        try:
+            read_router_state(broken)
+        except RouterStateError:
+            pass
+        else:
+            raise AssertionError(f"accepted {broken!r}")
+    assert _read_text('$_TSR.router=($R=>$R[0]={a:new Date(0)})', "AAPL") == (None, "parser_failed")
+
+
+def _read_text(text, ticker, status=200):
+    from tipranks_parser import read_ticker_page
+
+    return read_ticker_page(text, ticker, status=status, source_url="x", scraped_at="x")
+
+
+@check("read_ticker_page tolerates a stock record missing whole blocks or holding the wrong types")
+def _():
+    from tipranks_parser import read_router_state, rating_from_loader
+
+    state = read_router_state(_page("tipranks_aapl_stock_analysis.html"))
+    loader = state["matches"][1]["l"]
+    del loader["shell"]["profile"]["analystConsensus"]
+    loader["page"] = "changed"
+    loader["shell"]["profile"]["smartScore"] = "7"
+    row = rating_from_loader(loader, "AAPL", source_url="x", scraped_at="x")
+    assert row.company_name == "Apple" and row.current_price == 358.54
+    assert row.analyst_count is None and row.consensus_rating_id is None and row.price_target_upside is None
+    assert row.smart_score is None, "a string where a number belongs is dropped, not passed through"
+    assert row.dividend_yield is None and row.next_earnings_date is None
 
 
 @check("is_allowed() re-derives robots.txt answers from the captured text, longest-match-wins")
@@ -232,40 +199,35 @@ def _():
     from tipranks_parser import is_allowed
 
     assert is_allowed("/stocks/aapl/stock-analysis") is True
-    assert is_allowed("/stocks/aapl/stock-analysis/payload.json") is True
-    assert is_allowed("/api/users/getUserSettings2") is False
-    assert is_allowed("/stocks/aapl/options-chain/some-page") is False
-    assert is_allowed("/stocks/aapl/options-chain/unusual-options-activity") is True
+    assert is_allowed("/api/stocks/stockAnalysisOverview/") is False
+    assert is_allowed("/_tr/serverFn/abc") is False
     assert is_allowed("/insiders/aapl") is True
 
 
-@check("the robots.txt capture is the 2026-10-20 one: its new query-string rules apply, and the two paths this repo fetches stay allowed")
+@check("the robots.txt capture is the 2026-11-30 one, and the page this repo fetches stays allowed")
 def _():
     from tipranks_parser import ROBOTS_TXT_CAPTURE, is_allowed, parse_robots_rules
 
     rules = parse_robots_rules(ROBOTS_TXT_CAPTURE)
-    # Added on the site between 2026-10-14 and 2026-10-20.
-    for rule in (("disallow", "/*?hash="), ("disallow", "/*?llf="),
-                 ("disallow", "/*?*s="), ("disallow", "/*?*id=")):
+    for rule in (("disallow", "/*?*hash="), ("disallow", "/*?*llf="), ("disallow", "/*?*ticker="),
+                 ("disallow", "/_tr/serverFn/"), ("disallow", "/_tr/api/"),
+                 ("disallow", "/news/class-action/")):
         assert rule in rules, rule
-    # Dropped on the site in the same change.
-    for rule in (("disallow", "*?*s="), ("disallow", "/news/earnings/"),
-                 ("disallow", "/news/dividends/")):
+    # Dropped on the site between 2026-10-20 and 2026-11-30.
+    for rule in (("disallow", "/stocks/*/options-chain/*"), ("disallow", "/class-action/")):
         assert rule not in rules, rule
     assert is_allowed("/stocks/aapl/stock-analysis?hash=abc") is False
-    assert is_allowed("/stocks/aapl/stock-analysis?llf=1") is False
-    assert is_allowed("/news/earnings/some-article") is True
+    assert is_allowed("/stocks/aapl/stock-analysis?ticker=aapl") is False
     # The only paths the engines request (no query string):
     assert is_allowed("/stocks/aapl/stock-analysis") is True
-    assert is_allowed("/stocks/brk.b/stock-analysis/payload.json") is True
+    assert is_allowed("/stocks/brk.b/stock-analysis") is True
 
 
-@check("ticker_page_url / ticker_payload_url lower-case the ticker (site is case-insensitive)")
+@check("ticker_page_url lower-cases the ticker (site is case-insensitive)")
 def _():
-    from tipranks_parser import ticker_page_url, ticker_payload_url
+    from tipranks_parser import ticker_page_url
 
     assert ticker_page_url("AAPL") == "https://www.tipranks.com/stocks/aapl/stock-analysis"
-    assert ticker_payload_url("AAPL").endswith("/stocks/aapl/stock-analysis/payload.json")
     # A share-class ticker with a dot resolves live (confirmed: BRK.B) —
     # the URL builder must not mangle it.
     assert ticker_page_url("BRK.B") == "https://www.tipranks.com/stocks/brk.b/stock-analysis"
@@ -284,22 +246,6 @@ def _():
             pass
         else:
             raise AssertionError(f"unsafe ticker accepted: {value!r}")
-
-
-@check("parse_payload tolerates malformed optional structures without crashing")
-def _():
-    from tipranks_parser import parse_payload
-
-    assert parse_payload(
-        {"models": {"stocks": [None]}}, "AAPL", source_url="x", scraped_at="x"
-    ) is None
-    rating = parse_payload(
-        {"models": {"stocks": [{"_id": "AAPL", "analystRatings": "changed", "quotes": []}]}},
-        "AAPL", source_url="x", scraped_at="x",
-    )
-    assert rating is not None
-    assert rating.consensus_rating_id is None
-    assert rating.current_price is None
 
 
 # --------------------------------------------------------------------------- #
@@ -390,6 +336,28 @@ def _():
     assert [r["ticker"] for r in result["rating_changed"]] == ["AAPL"]
     assert [r["ticker"] for r in result["price_target_changed"]] == ["AAPL"]
     assert [r["ticker"] for r in result["smart_score_changed"]] == ["AAPL"]
+
+
+@check("diff_runs: a run from before November 2026 (id 'moderateBuy') and one after (id 'Moderate Buy') "
+       "with the same consensus report no rating change")
+def _():
+    import output_writer as ow
+    import diff_runs
+    from tipranks_parser import TickerRating
+
+    with tempfile.TemporaryDirectory() as td:
+        paths = []
+        for name, rating_id in (("old", "moderateBuy"), ("new", "Moderate Buy")):
+            path = str(Path(td) / f"{name}.json")
+            row = TickerRating(ticker="AAPL", source="tipranks", source_url="x", scraped_at="t",
+                               consensus_rating_id=rating_id, consensus_rating_label="Moderate Buy")
+            ow.finish_run(
+                ratings=[row], out_path=path, fmt="json", engine="playwright",
+                tickers_requested=["AAPL"], tickers_completed=["AAPL"], failed_tickers=[],
+                blocked=False, remote_api_error=False, allow_empty=False, started_at=0.0,
+            )
+            paths.append(path)
+        assert diff_runs.diff(*paths)["rating_changed"] == []
 
 
 @check("diff_runs rejects an output paired with a stale checksummed sidecar")
@@ -704,7 +672,7 @@ def _():
 
 @check("playwright navigation errors degrade to a per-ticker remote error")
 def _():
-    class BrokenPage:
+    class BrokenPage(_PwPage):
         def goto(self, *args, **kwargs):
             raise RuntimeError("ERR_NAME_NOT_RESOLVED")
 
@@ -816,11 +784,12 @@ def _():
     dead = "net::ERR_PROXY_CONNECTION_FAILED at https://www.tipranks.com/x"
     other = "Timeout 30000ms exceeded.\nCall log: ..."
     for message, expected in ((dead, "proxy_dead"), (other, "remote_api_error")):
-        page = type("Page", (), {"goto": staticmethod(failing(message))})()
+        page = type("Page", (_PwPage,), {"goto": staticmethod(failing(message))})()
         assert playwright_scraper.fetch_one(page, "AAPL") == (None, expected), (message, "playwright")
 
         driver = type("Driver", (), {
             "set_page_load_timeout": staticmethod(lambda *_: None),
+            "set_script_timeout": staticmethod(lambda *_: None),
             "get": staticmethod(failing("Message: unknown error: " + message)),
         })()
         assert selenium_scraper.fetch_one(driver, "AAPL") == (None, expected), (message, "selenium")
@@ -941,14 +910,14 @@ def _():
             scraper_api_client.TwoCaptchaClient.scrape_url = original
 
 
-@check("--scraper-api fetches ticker_payload_url() directly (the JSON endpoint), not the rendered page — a deliberate choice for this repo, see _fetch_one_via_scraper_api's docstring")
+@check("--scraper-api fetches the ticker page (payload.json has answered every ticker with a 404 since November 2026)")
 def _():
     original = scraper_api_client.TwoCaptchaClient.scrape_url
     captured = {}
 
     def _fake_scrape_url(self, url, *, data_format="raw", timeout=60, wait_for=None, cdp_url=None):
         captured["url"] = url
-        return scraper_api_client.ScrapeResult(target_status=200, headers={}, body='{"models": {"stocks": []}}')
+        return scraper_api_client.ScrapeResult(target_status=200, headers={}, body="")
 
     scraper_api_client.TwoCaptchaClient.scrape_url = _fake_scrape_url
     try:
@@ -959,18 +928,18 @@ def _():
                     "--ticker", "AAPL", "--twocaptcha-key", "fake-key-for-test-only", "--scraper-api",
                     "--out", str(Path(td) / "out.json"), "--allow-empty",
                 ])
-            assert captured.get("url", "").endswith("/stocks/aapl/stock-analysis/payload.json"), \
+            assert captured.get("url", "") == "https://www.tipranks.com/stocks/aapl/stock-analysis", \
                 f"{mod.__name__}: {captured.get('url')!r}"
     finally:
         scraper_api_client.TwoCaptchaClient.scrape_url = original
 
 
-@check("every engine's --scraper-api mode actually parses a real payload and reports EXIT_OK when the fake fetch returns real fixture data")
+@check("every engine's --scraper-api mode parses a real page and reports EXIT_OK when the fake fetch returns real fixture data")
 def _():
     import output_writer as ow
 
     original = scraper_api_client.TwoCaptchaClient.scrape_url
-    fixture_body = (FIXTURES / "tipranks_aapl_stock_analysis.json").read_text(encoding="utf-8")
+    fixture_body = (FIXTURES / "tipranks_aapl_stock_analysis.html").read_text(encoding="utf-8")
 
     def _fake_scrape_url(self, url, *, data_format="raw", timeout=60, wait_for=None, cdp_url=None):
         return scraper_api_client.ScrapeResult(target_status=200, headers={}, body=fixture_body)
@@ -1044,13 +1013,14 @@ def _():
     assert rc == ow.EXIT_BAD_USAGE, f"got {rc}"
 
 
-@check("playwright_scraper._looks_blocked / puppeteer_scraper._looks_blocked catch the confirmed-real Cloudflare markers (URL token or body text), independent of HTTP status")
+@check("tipranks_parser.looks_blocked catches the confirmed-real Cloudflare markers (URL token or body text), independent of HTTP status")
 def _():
-    for mod in (playwright_scraper, puppeteer_scraper):
-        assert mod._looks_blocked(None, "https://x/?__cf_chl_rt_tk=abc", "") is True, mod.__name__
-        assert mod._looks_blocked(None, "https://x/", "Just a moment...") is True, mod.__name__
-        assert mod._looks_blocked(200, "https://x/", "") is False, mod.__name__
-        assert mod._looks_blocked(403, "https://x/", "") is True, mod.__name__
+    from tipranks_parser import looks_blocked
+
+    assert looks_blocked(None, "https://x/?__cf_chl_rt_tk=abc", "") is True
+    assert looks_blocked(None, "https://x/", "Just a moment...") is True
+    assert looks_blocked(200, "https://x/", "") is False
+    assert looks_blocked(403, "https://x/", "") is True
 
 
 # --------------------------------------------------------------------------- #
@@ -1428,41 +1398,145 @@ def _():
         assert mod.parse_args(["--ticker", "AAPL", "--block-retries", "0"]).block_retries == 0
 
 
-def _payload_with_renamed_ids():
-    payload = _load_fixture("tipranks_aapl_stock_analysis.json")
-    for stock in payload["models"]["stocks"]:
-        stock["ticker"] = stock.pop("_id")
-    return payload
+def _aapl_not_found_page():
+    """The live not-found page, as it would read for AAPL (the route path
+    carries the requested slug; the page separates its segments with raw
+    NUL characters, kept verbatim in the fixture)."""
+    page = _page("tipranks_zzzqxv_not_found.html")
+    assert "\x00zzzqxv\x00" in page
+    return page.replace("\x00zzzqxv\x00", "\x00aapl\x00")
 
 
-@check("a served payload whose stock list no longer yields the ticker is a parser failure, not 'not found'; an empty stock list is still 'not found'")
+def _page_with_renamed_ticker():
+    """The AAPL page with its shell's ticker field renamed: the state is
+    served and readable but no longer yields the ticker."""
+    return _page("tipranks_aapl_stock_analysis.html").replace('ticker:"AAPL"', 'symbol:"AAPL"')
+
+
+class _FakeDoc:
+    """One main-frame document response, as the engines see it."""
+
+    def __init__(self, status, body, url="https://www.tipranks.com/stocks/aapl/stock-analysis"):
+        self.status, self.body, self.url = status, body, url
+
+
+class _PwResponse:
+    def __init__(self, doc, frame):
+        self.status, self.url, self._body, self.frame = doc.status, doc.url, doc.body, frame
+        self.request = type("Req", (), {"resource_type": "document"})()
+
+    def text(self):
+        return self._body
+
+
+class _PwPage:
+    """Playwright page: goto() fires a response event per document in
+    `docs` (a challenge that reloads into the page is two documents)."""
+
+    def __init__(self, *docs):
+        self.docs, self.visited, self.handlers, self.main_frame = list(docs), [], [], object()
+        self.url = docs[-1].url if docs else ""
+
+    def on(self, event, handler):
+        self.handlers.append(handler)
+
+    def remove_listener(self, event, handler):
+        self.handlers.remove(handler)
+
+    def goto(self, url, **kwargs):
+        self.visited.append(url)
+        for doc in self.docs:
+            for handler in list(self.handlers):
+                handler(_PwResponse(doc, self.main_frame))
+
+    def wait_for_timeout(self, ms):
+        pass
+
+
+class _PpResponse:
+    def __init__(self, doc):
+        self.status, self.url, self._body = doc.status, doc.url, doc.body
+
+    async def text(self):
+        return self._body
+
+
+class _PpPage:
+    """pyppeteer page: goto() answers the first document; each
+    waitForNavigation() the next one, or times out."""
+
+    def __init__(self, *docs):
+        self.docs, self.visited = list(docs), []
+        self.url = docs[0].url if docs else ""
+
+    async def goto(self, url, *args, **kwargs):
+        self.visited.append(url)
+        return _PpResponse(self.docs.pop(0)) if self.docs else None
+
+    async def waitForNavigation(self, *args, **kwargs):  # noqa: N802 — pyppeteer's name
+        if not self.docs:
+            raise TimeoutError("Navigation Timeout Exceeded")
+        doc = self.docs.pop(0)
+        self.url = doc.url
+        return _PpResponse(doc)
+
+
+class _Driver:
+    """chromedriver: page_source is the DOM after the page's script ran
+    (the embedded state already removed); the in-page fetch returns the
+    last document's status and HTML."""
+
+    def __init__(self, *docs):
+        self.docs, self.visited = list(docs), []
+        self.current_url = docs[-1].url if docs else ""
+
+    @property
+    def page_source(self):
+        doc = self.docs[0]
+        if len(self.docs) > 1:
+            self.docs.pop(0)  # the challenge clears after one look
+        return doc.body.replace("$_TSR.router=", "removed=")
+
+    def set_page_load_timeout(self, s):
+        pass
+
+    def set_script_timeout(self, s):
+        pass
+
+    def get(self, url):
+        self.visited.append(url)
+
+    def execute_async_script(self, script):
+        doc = self.docs[-1]
+        return [doc.status, doc.body]
+
+
+def _run_engines(*docs):
+    """fetch_one() of every engine against the same documents."""
+    import asyncio
+
+    out = {}
+    saved = {m: m.CHALLENGE_SETTLE_S for m in ENGINE_MODULES}
+    for m in ENGINE_MODULES:
+        m.CHALLENGE_SETTLE_S = 0.3
+    page = _PwPage(*docs)
+    out["playwright"] = (playwright_scraper.fetch_one(page, "AAPL"), page.visited)
+    apage = _PpPage(*docs)
+    out["puppeteer"] = (asyncio.new_event_loop().run_until_complete(
+        puppeteer_scraper.fetch_one_async(apage, "AAPL")), apage.visited)
+    driver = _Driver(*docs)
+    out["selenium"] = (selenium_scraper.fetch_one(driver, "AAPL"), driver.visited)
+    for m, v in saved.items():
+        m.CHALLENGE_SETTLE_S = v
+    return out
+
+
+@check("a served page whose state no longer yields the ticker is a parser failure in every engine; the site's not-found page is still 'not found'")
 def _():
-    from tipranks_parser import missing_record_kind
-
-    assert missing_record_kind(_payload_with_renamed_ids()) == "parser_failed"
-    assert missing_record_kind({"models": {}}) == "parser_failed"
-    assert missing_record_kind({"models": {"stocks": []}}) == "not_found"
-
-    class Response:
-        status = 200
-
-        def __init__(self, payload):
-            self.payload = payload
-
-        def text(self):
-            return json.dumps(self.payload)
-
-    class Page:
-        url = "https://www.tipranks.com/stocks/aapl/stock-analysis/payload.json"
-
-        def __init__(self, payload):
-            self.payload = payload
-
-        def goto(self, *args, **kwargs):
-            return Response(self.payload)
-
-    assert playwright_scraper.fetch_one(Page(_payload_with_renamed_ids()), "AAPL") == (None, "parser_failed")
-    assert playwright_scraper.fetch_one(Page({"models": {"stocks": []}}), "AAPL") == (None, "not_found")
+    for engine, ((rating, kind), _) in _run_engines(_FakeDoc(200, _page_with_renamed_ticker())).items():
+        assert (rating, kind) == (None, "parser_failed"), (engine, kind)
+    for engine, ((rating, kind), _) in _run_engines(_FakeDoc(404, _aapl_not_found_page())).items():
+        assert (rating, kind) == (None, "not_found"), (engine, kind)
 
 
 @check("every engine: a run where the parser loses every ticker exits 5 and writes nothing; with --allow-empty the sidecar says parser_failed and lists the tickers")
@@ -1470,7 +1544,7 @@ def _():
     import output_writer as ow
 
     original = scraper_api_client.TwoCaptchaClient.scrape_url
-    body = json.dumps(_payload_with_renamed_ids())
+    body = _page_with_renamed_ticker()
 
     def _fake_scrape_url(self, url, *, data_format="raw", timeout=60, wait_for=None, cdp_url=None):
         return scraper_api_client.ScrapeResult(target_status=200, headers={}, body=body)
@@ -1490,6 +1564,38 @@ def _():
                 meta = json.loads(Path(str(out) + ".meta.json").read_text(encoding="utf-8"))
                 assert meta["status"] == "parser_failed", meta
                 assert meta["parser_failed_tickers"] == ["AAPL"], meta
+    finally:
+        scraper_api_client.TwoCaptchaClient.scrape_url = original
+
+
+@check("every engine, end to end: the retired payload.json 404 for every requested ticker (the 2026-11-27 "
+       "canary) exits 5 with status parser_failed, not 4 'empty'; the site's own not-found page still exits 4")
+def _():
+    import output_writer as ow
+
+    original = scraper_api_client.TwoCaptchaClient.scrape_url
+    answer = {}
+
+    def _fake_scrape_url(self, url, *, data_format="raw", timeout=60, wait_for=None, cdp_url=None):
+        return scraper_api_client.ScrapeResult(target_status=answer["status"], headers={}, body=answer["body"])
+
+    scraper_api_client.TwoCaptchaClient.scrape_url = _fake_scrape_url
+    try:
+        for mod in ENGINE_MODULES:
+            with tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "out.json"
+                argv = ["--ticker", "AAPL", "--ticker", "MSFT", "--ticker", "GOOGL",
+                        "--twocaptcha-key", "fake-key-for-test-only", "--scraper-api",
+                        "--out", str(out), "--allow-empty"]
+                answer.update(status=404, body=RETIRED_PAYLOAD_404)
+                rc = mod.main(argv)
+                meta = json.loads(Path(str(out) + ".meta.json").read_text(encoding="utf-8"))
+                assert rc == ow.EXIT_REMOTE_API_ERROR, f"{mod.__name__}: got {rc}"
+                assert meta["status"] == "parser_failed" and meta["rating_count"] == 0, meta
+                assert sorted(meta["parser_failed_tickers"]) == ["AAPL", "GOOGL", "MSFT"], meta
+                answer.update(status=404, body=_aapl_not_found_page())
+                rc = mod.main(argv[:2] + argv[6:])
+                assert rc == ow.EXIT_ZERO_PRODUCTS, f"{mod.__name__}: got {rc}"
     finally:
         scraper_api_client.TwoCaptchaClient.scrape_url = original
 
@@ -1675,81 +1781,29 @@ def _():
     assert '== "Proxy"' in src, "credentials must only answer the proxy's own challenge"
 
 
-@check("every engine navigates straight to payload.json (the ticker page is Cloudflare-challenged, the payload is not — live 2026-10-19) and classifies 200/400/403 the same way")
+@check("every engine opens the ticker page and classifies its document the same way: data, the site's "
+       "not-found page, the retired payload.json 404 (exit 5, not 4), a challenge, a challenge that clears")
 def _():
-    import asyncio
-    from tipranks_parser import ticker_payload_url
+    from tipranks_parser import ticker_page_url
 
-    good = _load_fixture("tipranks_aapl_stock_analysis.json")
+    good = _page("tipranks_aapl_stock_analysis.html")
     challenge = "<html><head><title>Один момент…</title></head><body><script>window._cf_chl_opt={cvId:'3'};</script></body></html>"
-    cases = [  # (status, body, expected error_kind)
-        (200, json.dumps(good), None),
-        (400, '{"msg":"ticker not found"}', "not_found"),
-        (403, challenge, "blocked"),
-        (200, "not json", "remote_api_error"),
+    cases = [  # (documents, expected error_kind)
+        ((_FakeDoc(200, good),), None),
+        ((_FakeDoc(404, _aapl_not_found_page()),), "not_found"),
+        ((_FakeDoc(404, RETIRED_PAYLOAD_404),), "parser_failed"),
+        ((_FakeDoc(400, RETIRED_PAYLOAD_404),), "parser_failed"),
+        ((_FakeDoc(403, challenge),), "blocked"),
+        ((_FakeDoc(403, challenge), _FakeDoc(200, good)), None),
+        ((_FakeDoc(503, "<html>upstream</html>"),), "remote_api_error"),
     ]
-
-    class Resp:
-        def __init__(self, status, body):
-            self.status, self.body = status, body
-
-        def text(self):
-            return self.body
-
-    class SyncPage:
-        url = "https://www.tipranks.com/x"
-
-        def __init__(self, status, body):
-            self.resp, self.visited = Resp(status, body), []
-
-        def goto(self, url, **kwargs):
-            self.visited.append(url)
-            return self.resp
-
-    class AsyncResp(Resp):
-        async def text(self):
-            return self.body
-
-    class AsyncPage(SyncPage):
-        def __init__(self, status, body):
-            self.resp, self.visited = AsyncResp(status, body), []
-
-        async def goto(self, url, *args, **kwargs):
-            self.visited.append(url)
-            return self.resp
-
-    class Driver:
-        current_url = "https://www.tipranks.com/x"
-
-        def __init__(self, status, body):
-            self.body, self.visited = body, []
-            self.page_source = body if body.startswith("<") else f"<html><body><pre>{body}</pre></body></html>"
-
-        def set_page_load_timeout(self, s):
-            pass
-
-        def get(self, url):
-            self.visited.append(url)
-
-        def execute_script(self, script):
-            return self.body
-
-    for status, body, expected in cases:
-        page = SyncPage(status, body)
-        rating, kind = playwright_scraper.fetch_one(page, "AAPL")
-        assert kind == expected and (rating is not None) == (expected is None), ("playwright", status, kind)
-        assert page.visited == [ticker_payload_url("AAPL")], page.visited
-
-        apage = AsyncPage(status, body)
-        rating, kind = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
-            puppeteer_scraper.fetch_one_async(apage, "AAPL"))
-        assert kind == expected and (rating is not None) == (expected is None), ("puppeteer", status, kind)
-        assert apage.visited == [ticker_payload_url("AAPL")], apage.visited
-
-        driver = Driver(status, body)
-        rating, kind = selenium_scraper.fetch_one(driver, "AAPL")
-        assert kind == expected and (rating is not None) == (expected is None), ("selenium", status, kind)
-        assert driver.visited == [ticker_payload_url("AAPL")], driver.visited
+    for docs, expected in cases:
+        for engine, ((rating, kind), visited) in _run_engines(*docs).items():
+            assert kind == expected and (rating is not None) == (expected is None), (
+                engine, [d.status for d in docs], kind)
+            assert visited == [ticker_page_url("AAPL")], (engine, visited)
+            if rating is not None:
+                assert rating.analyst_count == 29 and rating.smart_score == 7, (engine, rating)
 
 
 # --------------------------------------------------------------------------- #
@@ -2151,9 +2205,8 @@ def ProxyPool(entries):  # noqa: N802 — what start() is given: a truthy pool
 
 
 def _meter_rating():
-    from tipranks_parser import parse_payload
-    payload = _load_fixture("tipranks_aapl_stock_analysis.json")
-    return parse_payload(payload, "AAPL", source_url="x", scraped_at="x")
+    rating, _ = _read("tipranks_aapl_stock_analysis.html", "AAPL")
+    return rating
 
 
 def _meter_rows():

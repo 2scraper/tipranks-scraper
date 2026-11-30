@@ -3,8 +3,8 @@
 **Open-source stock-ticker forecast scraper for tipranks.com — three engines, free public data, no login, no credentials required for a normal run.**
 
 Pull a stock ticker's Smart Score, analyst consensus (Buy/Hold/Sell),
-price target, dividends, earnings dates and insider, hedge fund and news
-sentiment straight into JSON or CSV.
+average price target, dividend yield and earnings dates straight into
+JSON or CSV.
 
 [**View source on GitHub →**](https://github.com/2scraper/tipranks-scraper)
 
@@ -15,24 +15,20 @@ sentiment straight into JSON or CSV.
 - Free, open-source scraper, one script per engine — **Playwright**
   (primary, local-first), **Selenium**, and **Puppeteer** (via
   pyppeteer), all producing the identical output schema and exit codes
-- Reads the ticker page's own same-origin JSON endpoint
-  (`stock-analysis/payload.json`) directly — a real, confirmed API
-  response, not DOM/CSS scraping
-- Smart Score, the "all analysts" consensus and the "best performing
-  analysts" consensus kept as two separate, real analyst populations,
-  never merged into one
-- Price target average/high/low/upside, buy/hold/sell counts, a
-  best-effort current price
-- Dividends (latest and next declared), last and next earnings with EPS
-  estimates, insider / hedge fund / retail-investor activity, and news
-  and blogger sentiment
+- Reads the data the site's server embeds in the ticker page's HTML —
+  not DOM/CSS scraping
+- Smart Score, the all-analysts consensus, buy/hold/sell counts, average
+  price target and upside, the last session's price, dividend yield, and
+  the last and next earnings dates
 - JSON and CSV export, with a documented `TickerRating` schema, atomic file
   replacement, and a checksummed `.meta.json` sidecar
 - robots.txt honoured, re-checked from the real captured text at
   runtime rather than a hardcoded conclusion
-- **Local-first, no credentials required.** The default run is a plain
-  local headless Chromium against free, public data — no proxy, no API
-  key, no CDP endpoint, no `.env`
+- **No credentials required to start.** The default run is a plain
+  local headless Chromium — no proxy, no API key, no `.env`. Since
+  November 2026 Cloudflare challenges the page from datacentre IPs; the
+  2Captcha Scraping Browser API (`--cdp-endpoint`) got through on
+  2026-11-30
 - **Opt-in 2Captcha toolkit**, added after a real block was observed:
   `--proxy`, `--cdp-endpoint` (the Scraping Browser API), `--fingerprint`,
   and `--scraper-api`/`--scraper-api-cdp` — same toolkit as this

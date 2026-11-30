@@ -70,10 +70,9 @@ logger = logging.getLogger("proxy_check")
 PROXY_SOURCES = "TIPRANKS_PROXY (or --proxy / --proxy-file)"
 LOAD_MEDIA_ENV = "TIPRANKS_LOAD_MEDIA"
 
-# Every engine navigates straight to `payload.json` and parses that JSON;
-# no image, video or font is part of the data. Measured (README, "Proxy
-# traffic savers"): a run with these blocked produced the same rows and
-# values as one without.
+# Every engine reads the ticker page's HTML document (its embedded router
+# state); no image, video or font is part of the data. The README's "Proxy
+# traffic savers" comparison was measured on the earlier payload.json route.
 BLOCK_MEDIA_BY_DEFAULT = True
 
 PRECHECK_TIMEOUT = 15.0

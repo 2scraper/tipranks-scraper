@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import logging
 import os
 import platform
@@ -63,14 +62,13 @@ from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptcha
 from tipranks_parser import (
     BASE_URL,
     BLOCK_BODY_MARKERS,
-    BLOCK_URL_MARKERS,
+    ROUTER_STATE_MARKER,
     is_allowed,
-    missing_record_kind,
+    looks_blocked,
     normalize_ticker,
-    parse_payload,
+    read_ticker_page,
     read_tickers_file,
     ticker_page_url,
-    ticker_payload_url,
     TickerRating,
 )
 
@@ -81,8 +79,10 @@ ENGINE_NAME = "puppeteer"
 # --- site-specific engine constants ---
 NAV_TIMEOUT_MS = 30_000
 
-_BLOCKED_STATUSES = (403, 429)
-_NOT_FOUND_STATUSES = (404, 400)
+# How long a Cloudflare challenge on the ticker page may take to clear
+# itself (it reloads the page when it does) before the ticker is reported
+# blocked.
+CHALLENGE_SETTLE_S = 20
 
 def _first_line(exc: Exception) -> str:
     """An exception's first line, credentials redacted: driver errors
@@ -199,53 +199,42 @@ async def _enable_scraping_browser_auto_solve(page) -> None:
         log.warning("Captcha.setAutoSolve unavailable on this CDP session (continuing without it): %s", exc)
 
 
-def _looks_blocked(status: Optional[int], url: str, html: str) -> bool:
-    if status in _BLOCKED_STATUSES:
-        return True
-    if any(marker in (url or "").lower() for marker in BLOCK_URL_MARKERS):
-        return True
-    if any(marker in (html or "").lower() for marker in BLOCK_BODY_MARKERS):
-        return True
-    return False
-
-
 async def fetch_one_async(page, ticker: str) -> Tuple[Optional[TickerRating], Optional[str]]:
     """Same contract as playwright_scraper.fetch_one: (rating_or_None,
-    error_kind), never raises. Navigates straight to `payload.json`, never the ticker page: live on
-    2026-10-19 Cloudflare answered the ticker page with a 403 challenge from
-    a home IP, a VPN and a residential proxy alike, while `payload.json`
-    answered 200 from all three to a plain headless browser."""
-    payload_url = ticker_payload_url(ticker)
-
+    error_kind), never raises. Opens the ticker page and reads its
+    document's HTTP body (the page's own script removes the embedded state
+    from the DOM once it has run, so page.content() never has it). A
+    Cloudflare challenge gets CHALLENGE_SETTLE_S to clear itself: it
+    reloads the page when it does, and that navigation's document is read
+    instead."""
+    url = ticker_page_url(ticker)
     try:
-        response = await page.goto(payload_url, {"waitUntil": "domcontentloaded", "timeout": NAV_TIMEOUT_MS})
+        response = await page.goto(url, {"waitUntil": "domcontentloaded", "timeout": NAV_TIMEOUT_MS})
+        status = response.status if response is not None else None
         body = await response.text() if response is not None else ""
+        deadline = time.monotonic() + CHALLENGE_SETTLE_S
+        while ROUTER_STATE_MARKER not in body and looks_blocked(status, page.url, body):
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            try:
+                response = await page.waitForNavigation(
+                    {"waitUntil": "domcontentloaded", "timeout": remaining_ms}
+                )
+            except Exception:  # noqa: BLE001 — pyppeteer's TimeoutError: it did not clear
+                break
+            if response is not None:
+                status = response.status
+                body = await response.text()
     except Exception as exc:
         if is_proxy_dead_error(str(exc)):
             return None, "proxy_dead"
         log.warning("Could not fetch %s: %s", ticker, _first_line(exc))
         return None, "remote_api_error"
-
-    status = response.status if response is not None else None
-    if _looks_blocked(status, page.url, body):
-        return None, "blocked"
-    if status in _NOT_FOUND_STATUSES:
-        return None, "not_found"
-
-    try:
-        payload = json.loads(body) if body else None
-    except ValueError:
-        return None, "remote_api_error"
-    if not isinstance(payload, dict) or "models" not in payload:
-        return None, "remote_api_error"
-
-    try:
-        rating = parse_payload(payload, ticker, source_url=ticker_page_url(ticker), scraped_at=_now_iso())
-    except (TypeError, ValueError, AttributeError):
-        return None, "remote_api_error"
-    if rating is None:
-        return None, missing_record_kind(payload)
-    return rating, None
+    return read_ticker_page(
+        body, ticker, status=status, url=page.url,
+        source_url=url, scraped_at=_now_iso(),
+    )
 
 
 def _fetch_one_via_scraper_api(
@@ -255,36 +244,19 @@ def _fetch_one_via_scraper_api(
     per engine per this family's own convention. A plain
     `requests` call (via TwoCaptchaClient.scrape_url), not pyppeteer —
     nothing here needs `await`."""
+    url = ticker_page_url(ticker)
     try:
-        result = client.scrape_url(ticker_payload_url(ticker), timeout=timeout, cdp_url=cdp_url)
+        result = client.scrape_url(url, timeout=timeout, cdp_url=cdp_url)
     except TwoCaptchaAuthError as exc:
         log.error("Scraper API: %s", exc)
         return None, "remote_api_error"
     except TwoCaptchaError as exc:
         log.error("Scraper API request failed — treating as remote_api_error, not a crash: %s", exc)
         return None, "remote_api_error"
-
-    if _looks_blocked(result.target_status, "", result.body):
-        return None, "blocked"
-    if result.target_status in _NOT_FOUND_STATUSES:
-        return None, "not_found"
-
-    try:
-        payload = json.loads(result.body) if result.body else None
-    except ValueError:
-        return None, "remote_api_error"
-    if not isinstance(payload, dict) or "models" not in payload:
-        return None, "remote_api_error"
-
-    try:
-        rating = parse_payload(
-            payload, ticker, source_url=ticker_page_url(ticker), scraped_at=_now_iso()
-        )
-    except (TypeError, ValueError, AttributeError):
-        return None, "remote_api_error"
-    if rating is None:
-        return None, missing_record_kind(payload)
-    return rating, None
+    return read_ticker_page(
+        result.body or "", ticker, status=result.target_status, url="",
+        source_url=url, scraped_at=_now_iso(),
+    )
 
 
 async def _maybe_solve_captcha(
@@ -575,9 +547,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--scraper-api", action="store_true",
         help="Fetch via 2Captcha's Scraper API (scraper.2captcha.com) instead of launching any local "
-             "or --cdp-endpoint browser. Requires --twocaptcha-key/TWOCAPTCHA_KEY. Unlike other 2scraper "
-             "repos, this fetches ticker_payload_url() directly (the JSON endpoint), not the "
-             "rendered page, like the browser engines. --headed/--executable-path/--proxy/"
+             "or --cdp-endpoint browser. Requires --twocaptcha-key/TWOCAPTCHA_KEY. It fetches the ticker "
+             "page and reads the same embedded page state as the browser engines; a document "
+             "without that state is a parser failure (exit 5/6), never an empty result. --headed/--executable-path/--proxy/"
              "--cdp-endpoint/--fingerprint are all IGNORED in this mode (a single static fetch per "
              "ticker has no browser session, and brings its own exit IP/device) — set together, "
              "they log a warning rather than silently doing nothing.",
