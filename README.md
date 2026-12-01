@@ -8,11 +8,11 @@
 ![engines](https://img.shields.io/badge/engines-Playwright%20%7C%20Selenium%20%7C%20Puppeteer-informational)
 ![credentials-optional](https://img.shields.io/badge/credentials-optional-blue)
 
-**TipRanks scraper** — an open-source (MIT) Python tool that reads a ticker's tipranks.com forecast page and writes its Smart Score, analyst consensus (Buy/Hold/Sell) and price targets to JSON or CSV, with no account or login. The default is a local headless Chromium with no proxy and no key, but Cloudflare can challenge it: GitHub Actions' datacentre addresses were refused on every scheduled run from 2026-10-01 to 2026-10-15, so a proxy or the 2Captcha Scraping Browser API is the opt-in fallback. Use it to track analyst sentiment and price targets across a watchlist, or to compare two runs with the bundled diff tool.
+**TipRanks scraper** — an open-source (MIT) Python tool that reads a ticker's tipranks.com stock-analysis page and writes its Smart Score, analyst consensus (Buy/Hold/Sell) and average price target to JSON or CSV, with no account or login. The default is a local headless Chromium with no proxy and no key, but Cloudflare challenges the page: on 2026-11-30 every datacentre client tried was refused, and the 2Captcha Scraping Browser API (`--cdp-endpoint`) got through. Use it to track analyst sentiment and price targets across a watchlist, or to compare two runs with the bundled diff tool.
 
-Scrapes one thing from tipranks.com: a stock ticker's forecast-page
-snapshot — Smart Score, analyst consensus (Buy/Hold/Sell), and price
-target — from the site's free, unauthenticated data. No account, no
+Scrapes one thing from tipranks.com: a stock ticker's stock-analysis
+page snapshot — Smart Score, analyst consensus (Buy/Hold/Sell), and
+average price target — from the site's free, unauthenticated data. No account, no
 login required for a normal run — this repo is **local-first**: the
 default is a plain local headless Chromium against a free, public page,
 no proxy, no captcha-solving key. `--proxy`/`--cdp-endpoint`/
@@ -24,67 +24,35 @@ identical CLI, output schema and exit codes. JSON or CSV output.
 
 ## What it reads
 
-`https://www.tipranks.com/stocks/{ticker}/stock-analysis` is a
-client-rendered page that loads its own data from a same-origin JSON
-endpoint, `.../stock-analysis/payload.json`. This scraper drives a real
-browser to that page and reads that same JSON — no CSS-selector/DOM
-scraping for any field below.
+`https://www.tipranks.com/stocks/{ticker}/stock-analysis`. The site's
+server embeds the page's data in the HTML as the app's router state; the
+scraper reads that state from the page's own HTTP response — no
+CSS-selector/DOM scraping. Until November 2026 the page loaded its data
+from `.../stock-analysis/payload.json`; that endpoint now answers every
+ticker with HTTP 404, and earlier versions of this tool reported such a
+run as a genuine empty result (exit 4).
 
 Per ticker:
 
 - `smart_score`, `smart_score_updated` — TipRanks' own 1-10 score.
 - `consensus_rating_id` / `consensus_rating_label` — the site's own
-  Buy/Hold/Sell consensus label (its raw id, e.g. `"moderateBuy"`, and a
-  human-formatted version, `"Moderate Buy"`).
+  Buy/Hold/Sell consensus label, verbatim in both (e.g. `"Moderate Buy"`;
+  before November 2026 the id was camelCase, `"moderateBuy"`).
 - `analyst_count`, `buy_count`, `hold_count`, `sell_count`.
-- `price_target_average`, `price_target_high`, `price_target_low`,
-  `price_target_upside` (a fraction, e.g. `-0.018` = -1.8%).
-- The same set again for TipRanks' "Best Performing Analysts" subset,
-  prefixed `best_*` — a different, smaller population than the fields
-  above, never merged with them.
-- `current_price` and `current_price_asof` — the most recent price the
-  payload carries: usually the last trading day's close (`current_price_source`
-  `daily` or `daily_history`), the same price the site computes
-  `price_target_upside` from. The payload's own `quotes` block is used only
-  when it is newer; on 2026-10-19 it was weeks or months old where present.
-  Not a real-time quote.
+- `price_target_average`, `price_target_upside` (a fraction, e.g.
+  `-0.041` = -4.1%).
+- `current_price`, `current_price_asof`, `current_price_source` — the
+  last session's price the page shows (`"regular"`). Not a real-time quote.
+- `dividend_yield` (a fraction), `last_earnings_date`, `next_earnings_date`.
 - `company_name`, `currency`, `source_url`, `scraped_at`.
 
-From the same payload, added in 0.6.0 as columns after the ones above
-(so existing CSV column positions are unchanged):
-
-- **Dividends**: `dividend_amount`, `dividend_ex_date`,
-  `dividend_pay_date`, `dividend_frequency`,
-  `dividend_annualized_payout`, `dividend_yield`, `dividend_payout_ratio`
-  for the latest dividend, and `next_dividend_amount` / `_ex_date` /
-  `_pay_date` once the next one is declared. All empty for a non-payer.
-  A suspended payer keeps its last dividend with an empty yield (GME:
-  2019), so check `dividend_ex_date`.
-- **Earnings**: `last_earnings_date`, `last_earnings_eps`,
-  `last_earnings_eps_estimate`, `next_earnings_date`,
-  `next_earnings_time` (`PreMarket` / `AfterHours` / `Unknown`),
-  `next_earnings_eps_estimate`, `next_earnings_revenue_estimate`.
-- **Insiders**: `insider_sentiment`, `insider_signal` (0–1),
-  `insider_net_usd` (+ buying, − selling). Sentiment and signal are empty
-  and the value 0 when the site has nothing to report.
-- **Hedge funds**: `hedge_fund_sentiment`, `hedge_fund_signal`,
-  `hedge_fund_net_shares` (net change in shares held).
-- **TipRanks retail investors**: `investor_sentiment`, `investor_signal`,
-  `investor_change_7d`, `investor_change_30d` (change in the share of
-  portfolios holding it).
-- **News**: `news_sentiment`, `news_sentiment_score`,
-  `news_bullish_ratio`, `news_articles_last_week`,
-  `news_articles_weekly_average`.
-- **Bloggers**: `blogger_sentiment`, `blogger_bullish_ratio`,
-  `blogger_opinion_count`.
-
-Sentiment values are the site's own ids: `veryNegative`, `negative`,
-`neutral`, `positive`, `veryPositive`. Fractions are fractions (0.025 =
-2.5%), dates are the site's ISO strings. The payload does not state the
-period behind the insider and hedge fund figures; they are the numbers
-the site's own cards show. On the S&P 500 (2026-10-20): dividends 414 of
-503, earnings dates 502, hedge funds 502, insiders 268, news sentiment
-491, bloggers 503.
+These columns are still in every row but are now **always empty**: the
+stock-analysis page does not carry them, and the scraper fetches one page
+per ticker. `price_target_high`/`_low` and the `best_*` ("Best Performing
+Analysts") consensus are on the forecast tab; dividend amounts and dates,
+EPS figures and earnings time, and the insider / hedge fund / retail
+investor / news / blogger columns are on their own tabs. They keep their
+positions, so existing CSV consumers are not shifted.
 
 Any of the consensus/count/price-target fields can be `None` — some
 tickers carry a price target with no buy/hold/sell breakdown at all, and
@@ -214,12 +182,10 @@ paying for bytes it does not use:
 - **Images, video/audio and web fonts are not downloaded** through a local
   proxy: Playwright aborts them by resource type, pyppeteer through CDP's
   Fetch domain, Selenium by file extension with CDP
-  `Network.setBlockedURLs`. The data comes from `payload.json` alone. Measured
-  2026-10-20 (AAPL and MSFT, no proxy, blocking forced on vs off): the
-  same 2 rows and identical values in every column except `scraped_at`.
-  Since the engines open `payload.json` directly, a normal run requests
-  almost no media in the first place, and this mostly guards against a
-  future change of route. `--load-media` (or `TIPRANKS_LOAD_MEDIA=1`)
+  `Network.setBlockedURLs`. The data comes from the page's HTML document
+  alone. (The comparison measured on 2026-10-20 — the same rows and
+  values with blocking on and off — was made on the earlier `payload.json`
+  route and has not been repeated on the page.) `--load-media` (or `TIPRANKS_LOAD_MEDIA=1`)
   loads them. Without a proxy, or over `--cdp-endpoint`, nothing is
   blocked.
 - **Every run is metered and capped**: `--proxy-budget-mb` (default
@@ -263,8 +229,8 @@ Same exit codes across all three engines:
 | 1 | crashed |
 | 2 | bad usage (no tickers given, robots.txt disallows a path, ...) |
 | 3 | blocked (a real 403/429, or the confirmed Cloudflare interstitial's own body/URL markers — see below) |
-| 4 | zero results (every ticker answered "not found") |
-| 5 | no rows obtained: navigation/network failure, a proxy that refused the credential or the balance before the run began (`stop_reason: proxy_auth_failed` / `proxy_balance_exhausted` in `<out>.latest_attempt.meta.json`), the proxy budget spent before any rating (`stop_reason: proxy_budget_exceeded`), or a served payload the parser could not read (status `parser_failed`) |
+| 4 | zero results (every ticker answered with the site's own not-found page) |
+| 5 | no rows obtained: navigation/network failure, a proxy that refused the credential or the balance before the run began (`stop_reason: proxy_auth_failed` / `proxy_balance_exhausted` in `<out>.latest_attempt.meta.json`), the proxy budget spent before any rating (`stop_reason: proxy_budget_exceeded`), or a served document that does not carry the ticker's data, such as the retired `payload.json`'s 404 (status `parser_failed`) |
 | 6 | partial (some tickers failed, others succeeded; or `--proxy-budget-mb` stopped the run, `stop_reason: proxy_budget_exceeded`) |
 
 A run where every requested ticker fails and none complete is `5`
@@ -273,19 +239,20 @@ A run where every requested ticker fails and none complete is `5`
 network outage are different situations for a caller (site actively
 rejected you vs. the network or engine itself broke), and both are
 distinct from `4`, where the site was reachable and simply had nothing to
-return for a ticker (a confirmed 404/400).
+return for a ticker (its own not-found page).
 
 A zero-result run writes neither `--out` nor its `.meta.json` sidecar
 unless `--allow-empty` is passed, so it does not overwrite a previous good
 result by default. Output and sidecar are replaced atomically and new
 sidecars carry an output checksum that `diff_runs.py` verifies. An unknown
-ticker (real 404/400 from the site) is
-recorded as a *completed* ticker that contributed zero rows, not a
-failure. A served payload whose stock list no longer contains the
-ticker's record (or has no stock list at all) is a parser failure
-instead: the ticker counts as failed and is listed under
-`parser_failed_tickers` in the sidecar, so a page-shape change is never
-reported as "this ticker does not exist". CSV output prefixes text cells
+ticker is recorded as a *completed* ticker that contributed zero rows,
+not a failure — but only when the site answers with its own not-found
+page (HTTP 404 whose page state marks that ticker's route `notFound`).
+Any other answer without the ticker's data — a 404/400 that is not that
+page, a page whose state no longer has the ticker — is a parser failure:
+the ticker counts as failed and is listed under `parser_failed_tickers`
+in the sidecar, so a route or page-shape change is never reported as
+"this ticker does not exist". CSV output prefixes text cells
 that start with `=`, `+`, `-`, `@`, a tab or a line break with `'` so a
 spreadsheet does not run them as formulas (JSON is never altered); the
 sidecar's `csv_cells_escaped` counts them. New output files get the
@@ -306,11 +273,18 @@ hardcoded conclusion.
 ## What's actually in front of the site
 
 Two edge layers, confirmed from real response headers: **Fastly**
-(caching — the HTML page is edge-cached up to 24h, `payload.json` up to
-5 minutes) sitting with **Cloudflare** (`server: cloudflare`, `cf-ray`).
-The Fastly cache is the confirmed reason a quote can lag the page's own
-rendered price (see `current_price`'s caveat above) — it's edge caching,
-not a parser bug.
+(caching, observed 2026-09/10) sitting with **Cloudflare** (`server:
+cloudflare`, `cf-ray`).
+
+**Since November 2026 (measured 2026-11-30):** the ticker page answers a
+datacentre IP — curl, headless and headful Chromium alike — with
+Cloudflare's managed challenge (HTTP 403 "Just a moment...", Turnstile),
+which did not clear within 40 s. Through the 2Captcha Scraping Browser API
+(`--cdp-endpoint`) it answered 200 on the first navigation (AAPL, BRK.B)
+and 404 for an unknown ticker. A local run without a proxy is therefore
+expected to exit 3 from a datacentre; from a home connection it was not
+re-measured. Every engine gives a challenge 20 s to clear itself before it
+reports the ticker blocked. The history below predates this change.
 
 On the challenge side: Cloudflare's bot-management fingerprinting script
 loads on every page view, and Google reCAPTCHA's script is also present
@@ -368,21 +342,19 @@ API's own `errorCode`.
 
 ## Engine notes
 
-- **Every engine navigates straight to `payload.json`**, never the
-  ticker page. Live on 2026-10-19 Cloudflare challenged the ticker page
-  (403, "Just a moment…") from a home IP, a VPN and a residential proxy,
-  with or without `--fingerprint`, while the payload answered 200 from
-  all three: a plain local run then collected 30 of 30 tickers.
-- **Playwright / Puppeteer** read the real HTTP status of that response
-  to detect an unknown ticker (a real 404/400), and also check the
-  confirmed Cloudflare block markers (`tipranks_parser.
-  BLOCK_URL_MARKERS`/`BLOCK_BODY_MARKERS`) against the response/URL. Both are also the only two engines that can open an
+- **Every engine opens the ticker page** and reads the router state from
+  the page document's HTTP body: the page's own script removes it from
+  the DOM after running, so the rendered DOM never has it. All three hand
+  the document to the same `tipranks_parser.read_ticker_page()`.
+- **Playwright / Puppeteer** read the document's status and body from
+  the navigation response (the second document, if a challenge clears
+  itself and reloads). Both are also the only two engines that can open an
   authenticated `--cdp-endpoint` session (e.g. the 2Captcha Scraping
   Browser API) and arm its own `Captcha.setAutoSolve` CDP domain.
-- **Selenium**: chromedriver doesn't expose the response's HTTP
-  status, so `selenium_scraper.py` reads the site's own JSON answer
-  instead (`{"msg": "ticker not found"}` is "not found") and detects a
-  block from the same URL/body markers only. `--cdp-endpoint` is refused outright when it carries credentials
+- **Selenium**: chromedriver exposes neither the status nor the body, so
+  `selenium_scraper.py` waits for the challenge markers to go away, then
+  re-reads the document with an in-page `fetch(location.href, {cache:
+  "force-cache"})`: a second request for the page unless Chrome's cache answers it (in a local test with a self-signed certificate it did not, so count on two). `--cdp-endpoint` is refused outright when it carries credentials
   — see "2Captcha toolkit" above.
 - **Puppeteer (legacy/experimental)**: pyppeteer is effectively unmaintained.
   Confirmed live on a real Apple Silicon Mac — pyppeteer's
@@ -410,24 +382,21 @@ list and the live-testing checklist.
 - No confirmed CAPTCHA widget on this site — `captcha_solver.py`'s
   solving plumbing is shipped for family parity and may simply find
   nothing to solve; see "2Captcha toolkit" above.
-- The ticker page itself sits behind a Cloudflare challenge that this
-  repo does not solve (it is Cloudflare's own challenge page, not a
-  Turnstile widget on the site); the engines avoid it by reading
-  `payload.json` directly. If Cloudflare ever puts the payload behind the
-  same challenge, local runs will exit 3; `--cdp-endpoint` solves it on
-  2Captcha's side.
-- No rate limiting seen so far: on 2026-10-20 the whole S&P 500 (503
+- The ticker page sits behind a Cloudflare managed challenge that this
+  repo does not solve locally; `--cdp-endpoint` (the 2Captcha Scraping
+  Browser API) got through it on 2026-11-30. A run that cannot get
+  through exits 3.
+- One page per ticker: the columns listed as always empty under "What it
+  reads" are on other tabs of the site and are not fetched.
+- No rate limiting seen on the earlier `payload.json` route: on 2026-10-20 the whole S&P 500 (503
   tickers) ran three times back to back from one home IP with
   Playwright, about 1,500 requests in 8 minutes, one ticker after
   another with no pause. Every run: 503 of 503, exit 0, no 403/429,
   125–165 s each. Running several engines or machines in parallel was
   not tested.
-- Only the ticker forecast page. No screener/stock-list pages, and no
-  per-transaction insider or hedge fund lists: only the summaries the
-  ticker's own payload carries (above).
-- `enumId` 1 (presumably `"strongSell"`) was never observed live; the
-  parser never hardcodes a guess for it — it reads the site's own label
-  string directly instead of a private lookup table.
+- Only the ticker's stock-analysis page. No screener/stock-list pages.
+- The consensus label is the site's own string, never mapped through a
+  private lookup table.
 - Untested: non-USD tickers, and a `-` in a ticker symbol (a `.`, e.g.
   `BRK.B`, is confirmed live).
 - No `local_e2e_test.py` — see `TESTING.md` for why a single ticker fetch

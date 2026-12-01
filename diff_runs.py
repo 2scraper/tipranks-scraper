@@ -83,6 +83,14 @@ def _as_float(value) -> object:
         return value
 
 
+def _rating(row: dict) -> object:
+    """The consensus as the site displays it. Compared by label, not id:
+    the id was camelCase ("moderateBuy") until November 2026 and is the
+    display string ("Moderate Buy") since, while the label is the same
+    string in both, so a run from either side compares cleanly."""
+    return row.get("consensus_rating_label") or row.get("consensus_rating_id")
+
+
 def diff(old_path: str, new_path: str) -> dict:
     old_meta, new_meta = _load_meta(old_path), _load_meta(new_path)
     _verify_output_hash(old_path, old_meta)
@@ -106,7 +114,7 @@ def diff(old_path: str, new_path: str) -> dict:
     for ticker in sorted(old_tickers & new_tickers):
         o, n = old_rows[ticker], new_rows[ticker]
 
-        if o.get("consensus_rating_id") != n.get("consensus_rating_id"):
+        if _rating(o) != _rating(n):
             rating_changed.append({
                 "ticker": ticker,
                 "old_rating": o.get("consensus_rating_label"),

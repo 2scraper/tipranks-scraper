@@ -25,8 +25,8 @@ separate host):
     Lives on its own hostname (`scraper.2captcha.com`, not
     `api.2captcha.com`) with its own Bearer-token auth, which is why it
     gets its own `scraper_api_base` override rather than reusing
-    `self.api_base`. See `_fetch_one_via_scraper_api()` in each engine for
-    why this repo points it at `ticker_payload_url()`, not the page URL.
+    `self.api_base`. Each engine's `_fetch_one_via_scraper_api()` points it
+    at the ticker page and reads the page state embedded in the HTML.
     NOT yet exercised against tipranks.com. `scrape_url()`'s `cdp_url`
     parameter (below), which every engine's `--scraper-api-cdp` fills,
     routes this fetch through 2Captcha's own Scraping Browser instead of

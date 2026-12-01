@@ -4,13 +4,12 @@ tipranks-scraper. Scrapes one thing: a stock ticker's forecast-page
 snapshot (Smart Score, analyst consensus, price target, Buy/Hold/Sell
 rating) from tipranks.com's free, unauthenticated data.
 
-Flow per ticker: navigate the browser straight to
-`https://www.tipranks.com/stocks/{ticker}/stock-analysis/payload.json`
-and parse the JSON. Until 0.4.0 every engine first opened the ticker page
-and fetched the payload from inside it; live on 2026-10-19 Cloudflare
-answered that page with a 403 challenge from a home IP, a VPN and a
-residential proxy alike, while the payload answered 200 from all three.
-No DOM/CSS scraping is used for any field this repo cares about.
+Flow per ticker: open `https://www.tipranks.com/stocks/{ticker}/stock-analysis`
+and read the router state the page's own server embeds in its HTML
+(tipranks_parser.read_ticker_page). The page is behind a Cloudflare
+challenge; it is given CHALLENGE_SETTLE_S to clear itself. The
+`stock-analysis/payload.json` endpoint earlier versions read has answered
+every ticker with a 404 since November 2026. No DOM/CSS scraping is used.
 
 **Added 2026-09-28**: `--proxy`/`--cdp-endpoint`/`--fingerprint`/
 `--twocaptcha-key`/`--solve-captcha`/`--scraper-api(-cdp)` — the same
@@ -32,7 +31,6 @@ are directly below; nothing else here should need site-specific tuning.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 import time
@@ -55,14 +53,13 @@ from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptcha
 from tipranks_parser import (
     BASE_URL,
     BLOCK_BODY_MARKERS,
-    BLOCK_URL_MARKERS,
+    ROUTER_STATE_MARKER,
     is_allowed,
-    missing_record_kind,
+    looks_blocked,
     normalize_ticker,
-    parse_payload,
+    read_ticker_page,
     read_tickers_file,
     ticker_page_url,
-    ticker_payload_url,
     TickerRating,
 )
 
@@ -71,11 +68,10 @@ log = logging.getLogger("tipranks.playwright")
 # --- site-specific engine constants ---
 NAV_TIMEOUT_MS = 30_000
 
-_BLOCKED_STATUSES = (403, 429)  # standard "you are blocked/rate-limited" statuses,
-# and — since 2026-09-28 — the ONLY statuses this project has ever actually
-# observed a real block return (see tipranks_parser.BLOCK_BODY_MARKERS'
-# module comment).
-_NOT_FOUND_STATUSES = (404, 400)
+# How long a Cloudflare challenge on the ticker page may take to clear
+# itself (it reloads the page when it does) before the ticker is reported
+# blocked.
+CHALLENGE_SETTLE_S = 20
 
 
 def _first_line(exc: Exception) -> str:
@@ -107,117 +103,90 @@ def _enable_scraping_browser_auto_solve(context, page) -> None:
         log.warning("Captcha.setAutoSolve unavailable on this CDP session (continuing without it): %s", exc)
 
 
-def _looks_blocked(status: Optional[int], url: str, html: str) -> bool:
-    """The HTTP-status check alone (the only signal this repo had before
-    2026-09-28) OR'd with the two confirmed body/URL markers from the one
-    real block ever observed here — catches the same challenge should it
-    ever answer with a different status on a future capture, without
-    inventing a generic challenge-detection heuristic this project has
-    never seen fire (see tipranks_parser.py's module docstring: reCAPTCHA/
-    Turnstile scripts are present in the page's own JS but have never
-    actually rendered a challenge)."""
-    if status in _BLOCKED_STATUSES:
-        return True
-    if any(marker in (url or "").lower() for marker in BLOCK_URL_MARKERS):
-        return True
-    if any(marker in (html or "").lower() for marker in BLOCK_BODY_MARKERS):
-        return True
-    return False
+def _main_frame_documents(page):
+    """Record every main-frame document response as (status, url, body).
+    The page's data is in an inline script that the page's own JavaScript
+    removes once it has run (`data-tsr-stream-part`), so page.content()
+    never has it: the HTTP body of the document is read instead. A
+    Cloudflare challenge that clears itself reloads the page, which adds a
+    second document here."""
+    docs: List[Tuple[Optional[int], str, str]] = []
+
+    def on_response(response):
+        try:
+            if response.request.resource_type != "document" or response.frame != page.main_frame:
+                return
+            docs.append((response.status, response.url, response.text()))
+        except Exception:  # noqa: BLE001 — a body the browser already dropped
+            docs.append((getattr(response, "status", None), getattr(response, "url", ""), ""))
+
+    return docs, on_response
 
 
 def fetch_one(page, ticker: str) -> Tuple[Optional[TickerRating], Optional[str]]:
-    """Returns (rating_or_None, error_kind). error_kind is None on
-    success, "not_found" for a real 404/400, "blocked" for a real 403/429
-    or a confirmed body/URL block marker, "parser_failed" for a served
-    payload whose stock list no longer yields the ticker's record (see
-    tipranks_parser.missing_record_kind), "proxy_dead" when the browser
-    could not get through its proxy (proxy_pool.PROXY_DEAD_MARKERS), or
-    "remote_api_error" for anything else (nav timeout, non-JSON response, etc.) — never raises,
-    so one bad ticker can't take a multi-ticker run down with it.
-    Navigates straight to `payload.json`, never the ticker page: live on
-    2026-10-19 Cloudflare answered the ticker page with a 403 challenge from
-    a home IP, a VPN and a residential proxy alike, while `payload.json`
-    answered 200 from all three to a plain headless browser.
-    Captcha-solve/retry policy lives in run()'s per-ticker
-    loop, not here — this stays a single fetch attempt, matching every
-    other engine's fetch_one."""
-    payload_url = ticker_payload_url(ticker)
+    """Returns (rating_or_None, error_kind), never raises, so one bad
+    ticker can't take a multi-ticker run down with it. error_kind is None
+    on success, otherwise one of tipranks_parser.read_ticker_page()'s
+    kinds ("not_found" only for the site's own not-found page,
+    "blocked", "parser_failed", "remote_api_error"), or "proxy_dead" when
+    the browser could not get through its proxy.
 
+    Opens the ticker page itself and reads its document's router state.
+    Earlier versions navigated to `stock-analysis/payload.json`, which has
+    answered every ticker with a 404 since November 2026. A Cloudflare
+    challenge gets CHALLENGE_SETTLE_S to clear itself before the ticker is
+    reported blocked. Captcha-solve/retry policy lives in run()'s
+    per-ticker loop, not here."""
+    url = ticker_page_url(ticker)
+    docs, on_response = _main_frame_documents(page)
+    page.on("response", on_response)
     try:
-        response = page.goto(payload_url, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
-        body = response.text() if response is not None else ""
-    except Exception as exc:
-        if is_proxy_dead_error(str(exc)):
-            return None, "proxy_dead"
-        log.warning("Could not fetch %s: %s", ticker, _first_line(exc))
-        return None, "remote_api_error"
+        try:
+            page.goto(url, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
+        except Exception as exc:
+            if is_proxy_dead_error(str(exc)):
+                return None, "proxy_dead"
+            log.warning("Could not fetch %s: %s", ticker, _first_line(exc))
+            return None, "remote_api_error"
+        deadline = time.monotonic() + CHALLENGE_SETTLE_S
+        while (
+            (not docs or ROUTER_STATE_MARKER not in docs[-1][2])
+            and (not docs or looks_blocked(docs[-1][0], page.url, docs[-1][2]))
+            and time.monotonic() < deadline
+        ):
+            page.wait_for_timeout(500)
+    finally:
+        page.remove_listener("response", on_response)
 
-    status = response.status if response is not None else None
-    if _looks_blocked(status, page.url, body):
-        return None, "blocked"
-    if status in _NOT_FOUND_STATUSES:
-        return None, "not_found"
-
-    try:
-        payload = json.loads(body) if body else None
-    except ValueError:
-        return None, "remote_api_error"
-    if not isinstance(payload, dict) or "models" not in payload:
-        return None, "remote_api_error"
-
-    try:
-        rating = parse_payload(
-            payload, ticker, source_url=ticker_page_url(ticker), scraped_at=_now_iso()
-        )
-    except (TypeError, ValueError, AttributeError):
-        return None, "remote_api_error"
-    if rating is None:
-        return None, missing_record_kind(payload)
-    return rating, None
+    status, final_url, body = docs[-1] if docs else (None, page.url, "")
+    return read_ticker_page(
+        body, ticker, status=status, url=final_url,
+        source_url=url, scraped_at=_now_iso(),
+    )
 
 
 def _fetch_one_via_scraper_api(
     ticker: str, *, client: TwoCaptchaClient, timeout: int, cdp_url: Optional[str],
 ) -> Tuple[Optional[TickerRating], Optional[str]]:
-    """--scraper-api's own fetch path for this repo: pointed at
-    `ticker_payload_url()`, the raw JSON endpoint — NOT the rendered page.
-    This repo's parser needs `payload.json`'s JSON body
-    directly, and there is no in-browser `page.evaluate()` step here for
-    2Captcha's own headless browser to run for us (the Scraper API hands
-    back a fetched document, it does not let a caller execute arbitrary
-    JS and read the result — see scraper_api_client.py's module
-    docstring). Verified live on 2026-10-19: a fresh, cookie-less request
-    gets the same payload the browser engines read."""
+    """--scraper-api's own fetch path: the ticker page, through 2Captcha's
+    Scraper API (no local browser). Read with the same
+    tipranks_parser.read_ticker_page() as the browser engines. If the
+    document it hands back no longer carries the page's router state (the
+    page's own script removes it once run), that is reported as
+    parser_failed, never as an empty result."""
+    url = ticker_page_url(ticker)
     try:
-        result = client.scrape_url(ticker_payload_url(ticker), timeout=timeout, cdp_url=cdp_url)
+        result = client.scrape_url(url, timeout=timeout, cdp_url=cdp_url)
     except TwoCaptchaAuthError as exc:
         log.error("Scraper API: %s", exc)
         return None, "remote_api_error"
     except TwoCaptchaError as exc:
         log.error("Scraper API request failed — treating as remote_api_error, not a crash: %s", exc)
         return None, "remote_api_error"
-
-    if _looks_blocked(result.target_status, "", result.body):
-        return None, "blocked"
-    if result.target_status in _NOT_FOUND_STATUSES:
-        return None, "not_found"
-
-    try:
-        payload = json.loads(result.body) if result.body else None
-    except ValueError:
-        return None, "remote_api_error"
-    if not isinstance(payload, dict) or "models" not in payload:
-        return None, "remote_api_error"
-
-    try:
-        rating = parse_payload(
-            payload, ticker, source_url=ticker_page_url(ticker), scraped_at=_now_iso()
-        )
-    except (TypeError, ValueError, AttributeError):
-        return None, "remote_api_error"
-    if rating is None:
-        return None, missing_record_kind(payload)
-    return rating, None
+    return read_ticker_page(
+        result.body or "", ticker, status=result.target_status, url="",
+        source_url=url, scraped_at=_now_iso(),
+    )
 
 
 def _maybe_solve_captcha(
@@ -528,9 +497,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--scraper-api", action="store_true",
         help="Fetch via 2Captcha's Scraper API (scraper.2captcha.com) instead of launching any local "
-             "or --cdp-endpoint browser. Requires --twocaptcha-key/TWOCAPTCHA_KEY. Unlike other 2scraper "
-             "repos, this fetches ticker_payload_url() directly (the JSON endpoint), not the "
-             "rendered page, like the browser engines. "
+             "or --cdp-endpoint browser. Requires --twocaptcha-key/TWOCAPTCHA_KEY. It fetches the ticker "
+             "page and reads the same embedded page state as the browser engines; a document "
+             "without that state is a parser failure (exit 5/6), never an empty result. "
              "--headed/--executable-path/--proxy/--cdp-endpoint/--fingerprint are all IGNORED in "
              "this mode (a single static fetch per ticker has no browser session, and brings its "
              "own exit IP/device) — set together, they log a warning rather than silently doing "

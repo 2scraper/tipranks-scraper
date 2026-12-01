@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+> **The data now comes from the ticker page itself.** tipranks.com's
+> `stock-analysis/payload.json` answers every ticker with HTTP 404 since
+> November 2026, and this tool reported that as "ticker not found": every
+> run exited **4** with zero rows, as if the tickers did not exist. Runs now
+> collect real ratings again (verified live, see `TESTING.md`), and many
+> columns are now always empty (see Changed). Cloudflare challenges the
+> page from datacentre IPs, so a local run there exits **3**; the 2Captcha
+> Scraping Browser API (`--cdp-endpoint`) got through on 2026-11-30.
+
 > **Behaviour changes.** (1) A run through a local proxy now makes one
 > pre-check request before starting a browser. A proxy that answers
 > **HTTP 407** or **402** ends the run with **exit 5** and
@@ -92,6 +101,15 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- Every engine (and `--scraper-api`) reads `https://www.tipranks.com/stocks/{ticker}/stock-analysis` and takes the data from the router state the site's server embeds in that page's HTML (TanStack Start, seroval syntax). It is read as data by a small reader for the literal syntax the page uses, never executed. The page's own script removes that state from the DOM once it runs, so Playwright and pyppeteer read the document's HTTP body, and Selenium re-reads the document with an in-page `fetch` (a second request for the page unless the browser's cache answers it).
+- Every engine gives a Cloudflare challenge on the page 20 s to clear itself before it reports the ticker blocked.
+- pyppeteer takes the page document from its `response` events, not from `goto()`'s return value: over the Scraping Browser the page makes a same-document navigation of its own after loading, and a `goto()` issued meanwhile returned `None` with the previous ticker's URL, so every ticker after the first came back empty.
+- Filled from the page: `company_name`, `currency`, `smart_score`, `smart_score_updated`, `consensus_rating_id`, `consensus_rating_label`, `analyst_count`, `buy_count`, `hold_count`, `sell_count`, `price_target_average`, `price_target_upside`, `current_price`, `current_price_asof`, `current_price_source`, `dividend_yield`, `last_earnings_date`, `next_earnings_date`.
+  - `consensus_rating_id` is now the site's display string, the same as the label (`"Moderate Buy"`, was `"moderateBuy"`). `diff_runs.py` compares the label, so a run from before and one from after this change do not report a rating change.
+  - `current_price_source` is the page's session label (`"regular"`), was `open`/`pre`/`daily`/`daily_history`.
+- Always empty now, because the stock-analysis page does not carry them: `price_target_high`, `price_target_low`, every `best_*` column, the dividend amounts and dates, `dividend_frequency`, `dividend_annualized_payout`, `dividend_payout_ratio`, the EPS and earnings-time columns, and every insider, hedge fund, retail investor, news and blogger column. They keep their positions in CSV.
+- `tools/page_fixture.py` cuts a captured ticker page down to a small test fixture in the page's own syntax. The JSON fixtures of the old endpoint are removed.
+- The saved copy of tipranks.com's robots.txt is the one served on 2026-11-30: `/class-action/` moved to `/news/class-action/`, the `hash`/`llf` rules became `/*?*hash=` and `/*?*llf=`, `/*?*ticker=`, `/_tr/serverFn/` and `/_tr/api/` were added, and the two `options-chain` rules were dropped. `/stocks/{ticker}/stock-analysis` is allowed.
 - CI only: the offline-checks job runs on `ubuntu-24.04` instead of `ubuntu-latest`, which moved to Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build. 3.9 stays the supported floor.
 - Docker: the image installs `libatomic1` before Playwright. Recent Playwright releases' Node driver needs it to run `playwright install` at all, and the slim base image does not ship it, so the image build failed.
 - CI only: the scheduled canary now starts at 09:47 UTC (Mondays) instead of 07:23, so canaries that share one Scraping Browser profile no longer start at the same time and lock each other out.
@@ -99,6 +117,7 @@ All notable changes to this project are documented here. Format follows
 
 ### Fixed
 
+- A 404 or 400 is "ticker not found" only when it is the site's own not-found page for that ticker (its page state marks the ticker's route `notFound`). Any other answer without the ticker's data, such as `payload.json`'s `{"data":null,"error":"not found"}`, is a parser failure: the ticker is listed under `parser_failed_tickers`, and a run with no rows exits **5** (status `parser_failed`) instead of **4**. On 2026-11-27 the live canary got exit 4, `rating_count: 0`, for AAPL, MSFT and GOOGL this way.
 - The pyppeteer and Selenium proxy meter counts only `http://` / `https://` requests and responses that came over the network. Chrome's own loads (the `chrome://` new-tab page, `data:`, `blob:`), cache hits (`requestServedFromCache`, `fromDiskCache`, `fromPrefetchCache`, `fromServiceWorker`) and Chrome's error page count nothing. A sibling repo's Selenium run had counted about 2.8 MB of new-tab scripts while its proxy carried about 6 KB. The pyppeteer block sent once the budget is spent now reaches the page's own event loop even when the budget runs out on another thread.
 
 ## [0.6.0] - 2026-10-20

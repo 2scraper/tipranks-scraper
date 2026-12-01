@@ -3,7 +3,6 @@
 *.csv
 !sample_output.json
 !sample_output.csv
-!tests/fixtures/*.json
 *_debug.html
 __pycache__/
 .pytest_cache/
