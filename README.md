@@ -18,9 +18,132 @@ default is a plain local headless Chromium against a free, public page,
 no proxy, no captcha-solving key. `--proxy`/`--cdp-endpoint`/
 `--fingerprint`/`--twocaptcha-key`/`--scraper-api` (added 2026-09-28,
 after a real Cloudflare block was observed — see "What's actually in
-front of the site" below) are opt-in mitigations, not a requirement.
+front of the site" below) are opt-in from a connection the site serves.
+From a datacentre address they are not optional: since November 2026
+(measured 2026-11-30) the page answers one with Cloudflare's managed
+challenge, and `--cdp-endpoint` got through.
 Three engines (Playwright, Selenium, Puppeteer/pyppeteer) with an
 identical CLI, output schema and exit codes. JSON or CSV output.
+
+## Example output
+
+```json
+{
+  "ticker": "AAPL",
+  "source": "tipranks",
+  "source_url": "https://www.tipranks.com/stocks/aapl/stock-analysis",
+  "scraped_at": "2026-10-20T12:14:21.858402+00:00",
+  "company_name": "Apple",
+  "currency": "USD",
+  "smart_score": 7,
+  "smart_score_updated": "2026-10-20T00:00:00.000Z",
+  "consensus_rating_id": "moderateBuy",
+  "consensus_rating_label": "Moderate Buy",
+  "analyst_count": 32,
+  "buy_count": 16,
+  "hold_count": 12,
+  "sell_count": 4,
+  "price_target_average": 337.17923076923074,
+  "price_target_upside": -0.016798184028602673,
+  "current_price": 342.94,
+  "current_price_asof": "2026-10-19T00:00:00.000Z",
+  "current_price_source": "daily",
+  "dividend_yield": 0.0031529322563209417,
+  "last_earnings_date": "2026-07-30T00:00:00.000Z",
+  "next_earnings_date": "2026-11-02T00:00:00.000Z"
+}
+```
+
+The core columns of the AAPL row in [sample_output.json](sample_output.json) (1 row, 63 columns), collected 2026-10-20 on the **earlier `payload.json` route**. On today's ticker page `consensus_rating_id` is the site's label verbatim (`"Moderate Buy"`, not `"moderateBuy"`), `current_price_source` reads `"regular"`, and the columns listed as always empty under [What it reads](#what-it-reads) are `null`.
+
+## Requirements and access
+
+| | |
+|---|---|
+| Runtime | Python 3.9 or newer; Playwright with its Chromium (primary), Selenium or pyppeteer — one engine per virtualenv |
+| Coverage | One page per ticker, tipranks.com's stock-analysis page: Smart Score, the analyst consensus with its Buy/Hold/Sell counts, the average price target and its upside, the last session's price, dividend yield and earnings dates. US tickers measured (a `.` as in `BRK.B` works). No account or login. See [Coverage and limitations](#coverage-and-limitations) |
+| Required from a server (datacentre address) | **An exit Cloudflare lets through**: the 2Captcha Scraping Browser API (`--cdp-endpoint`, `TIPRANKS_CDP_ENDPOINT`). Since November 2026 a datacentre IP gets Cloudflare's managed challenge — curl, headless and headful Chromium alike (2026-11-30), a Hetzner server again on 2026-12-02 (exit 3) — while the Scraping Browser got through (2026-11-30; the canary on 2026-12-01) |
+| From a home connection | Not re-measured since the route change; the default — a local headless Chromium with no proxy and no key — is what such a run uses |
+| Optional: a proxy | `--proxy` / `--proxy-file` (`TIPRANKS_PROXY`): a fresh exit IP; not measured against the November 2026 challenge. A proxied run is metered and stops at `--proxy-budget-mb` (10 MB by default) |
+| Optional: 2Captcha Scraper API | `--scraper-api` with `TWOCAPTCHA_KEY`: one browserless call per ticker, or through your Scraping Browser session with `--scraper-api-cdp`; last verified live on 2026-10-19, on the earlier route |
+| Captcha solving | The block is Cloudflare's managed challenge, which this repo does not solve locally; the Scraping Browser clears it. No captcha widget has been observed |
+| Measured | 2026-12-02 at commit `8203ad0`, a Hetzner datacentre address with no proxy (refused, exit 3); the canary through the Scraping Browser, green on 2026-12-01. See [Verification](#verification) |
+
+## Quick start
+
+```bash
+git clone https://github.com/2scraper/tipranks-scraper
+cd tipranks-scraper
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-playwright.txt
+playwright install chromium
+cp .env.example .env      # on a server: a Scraping Browser endpoint in TIPRANKS_CDP_ENDPOINT
+
+python3 playwright_scraper.py --ticker AAPL --ticker MSFT --format json --out results.json
+```
+
+It writes `results.json` — one row per ticker — and `results.json.meta.json`
+beside it, with the status, the failed tickers and, for a proxied run, the
+traffic used.
+
+If the run does not end with exit 0:
+
+* **exit 3, blocked** — Cloudflare's challenge did not clear within 20 s.
+  From a datacentre address that is expected: use `--cdp-endpoint`.
+* **exit 4, zero results** — every ticker answered with the site's own
+  not-found page: check the symbol.
+* **exit 5 or 6, not obtained or partial** — 5: no rows (a navigation or
+  network failure, a refused proxy credential, or a served page without the
+  ticker's data — `parser_failed`, as the retired `payload.json` route now
+  gives); 6: some tickers failed. See [Output contract](#output-contract).
+
+Setup, `.env` and exit codes for the whole family:
+[How to run the 2scraper scrapers](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers).
+
+## Coverage and limitations
+
+- No confirmed CAPTCHA widget on this site — `captcha_solver.py`'s
+  solving plumbing is shipped for family parity and may simply find
+  nothing to solve; see "2Captcha toolkit" below.
+- The ticker page sits behind a Cloudflare managed challenge that this
+  repo does not solve locally; `--cdp-endpoint` (the 2Captcha Scraping
+  Browser API) got through it on 2026-11-30. A run that cannot get
+  through exits 3.
+- One page per ticker: the columns listed as always empty under "What it
+  reads" are on other tabs of the site and are not fetched.
+- No rate limiting seen on the earlier `payload.json` route: on 2026-10-20 the whole S&P 500 (503
+  tickers) ran three times back to back from one home IP with
+  Playwright, about 1,500 requests in 8 minutes, one ticker after
+  another with no pause. Every run: 503 of 503, exit 0, no 403/429,
+  125–165 s each. Running several engines or machines in parallel was
+  not tested.
+- Only the ticker's stock-analysis page. No screener/stock-list pages.
+- The consensus label is the site's own string, never mapped through a
+  private lookup table.
+- Untested: non-USD tickers, and a `-` in a ticker symbol (a `.`, e.g.
+  `BRK.B`, is confirmed live).
+- No `local_e2e_test.py` — see `TESTING.md` for why a single ticker fetch
+  doesn't need one the way a paginated, proxy-rotating scraper does.
+
+## Examples
+
+- [How to scrape TipRanks: step-by-step guide](https://2captcha.com/h/how-to-scrape-tipranks)
+- [TipRanks scraper on 2scraper.com](https://2scraper.com/scrapers/tipranks-scraper/) — what it collects, requirements and related scrapers on one page.
+- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+
+The Selenium and pyppeteer commands and every flag are under
+[Install and run](#install-and-run).
+
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-02, `8203ad0` | Quick start install | a fresh virtualenv, Python 3.13, `requirements-playwright.txt` (Playwright 1.65.3) | installs; every flag in the Quick start command is in `--help` |
+| 2026-12-02, `8203ad0` | The Quick start command with no proxy | a Hetzner datacentre address, no `.env` | Cloudflare blocked AAPL and MSFT on all three attempts each: **exit 3**, nothing written — the documented outcome from a datacentre. Not re-run through the Scraping Browser in this pass (paid) |
+| 2026-12-02, `8203ad0` | Offline suite | `smoke_test.py` and `.github/ci_checks.py`, core requirements only | passed |
+| 2026-12-01, `8203ad0` | [Canary](https://github.com/2scraper/tipranks-scraper/actions/runs/46610407982), dispatched by hand after the route fix (#21) | `canary-live`: a GitHub runner through a Scraping Browser endpoint. `canary-datacentre`: the runner's own IP | `canary-live` green: 3 real ratings with every core field, exit 0. `canary-datacentre`: the runner refused (exit 3), as expected |
+| 2026-11-30 | Access, after the route change | a datacentre IP (curl, headless, headful); the Scraping Browser | the datacentre IP got Cloudflare's managed challenge, which did not clear in 40 s; the Scraping Browser got HTTP 200 for AAPL and BRK.B and 404 for an unknown ticker |
+| 2026-11-23 and 2026-11-30 | Canary, scheduled | the code before #21 | red: the live scrape ended exit 5 (`remote_api_error`) for all three tickers; the route was replaced in #21, merged 2026-12-01 |
 
 ## What it reads
 
@@ -132,9 +255,9 @@ documented exceptions:
 **`--scraper-api`** sends one browserless HTTP call to 2Captcha's Scraper
 API (`scraper.2captcha.com`) instead of launching any local or
 `--cdp-endpoint` browser. Requires `--twocaptcha-key`/`TWOCAPTCHA_KEY`.
-**It fetches the JSON endpoint, not the rendered page**, like every
-browser engine (see "Engine notes"). Verified live on 2026-10-19 — see
-`TESTING.md`. `--headed`/`--executable-path`/`--proxy`/`--cdp-endpoint`/
+It fetches the ticker page, like every browser engine (see "Engine
+notes"). Verified live on 2026-10-19, on the earlier `payload.json` route —
+see `TESTING.md`; not re-run on the page. `--headed`/`--executable-path`/`--proxy`/`--cdp-endpoint`/
 `--fingerprint` are all ignored in this mode (logged as a warning, not
 silently dropped) — a single static fetch per ticker has no browser
 session and brings its own exit IP/device.
@@ -145,7 +268,8 @@ default pool. It needs that session's endpoint in `--cdp-endpoint` /
 `TIPRANKS_CDP_ENDPOINT`: the Scraping Browser has its own login and
 password, separate from the API key. `--scraper-api-country` and
 `--scraper-api-profile-id` replace the endpoint's `-country-`/`-pid-`
-parts. Verified live on 2026-10-19 (AAPL and MSFT, complete).
+parts. Verified live on 2026-10-19 (AAPL and MSFT, complete), on the
+earlier `payload.json` route.
 
 **Proxies**: a run uses ONE proxy and does not rotate per ticker or on
 a block, since a per-ticker JSON fetch loop doesn't carry the volume that
@@ -377,35 +501,66 @@ real captured fixtures in `tests/fixtures/`, and against all three
 engines with no driver installed. See `TESTING.md` for the full coverage
 list and the live-testing checklist.
 
-## Known limitations
+## FAQ
 
-- No confirmed CAPTCHA widget on this site — `captcha_solver.py`'s
-  solving plumbing is shipped for family parity and may simply find
-  nothing to solve; see "2Captcha toolkit" above.
-- The ticker page sits behind a Cloudflare managed challenge that this
-  repo does not solve locally; `--cdp-endpoint` (the 2Captcha Scraping
-  Browser API) got through it on 2026-11-30. A run that cannot get
-  through exits 3.
-- One page per ticker: the columns listed as always empty under "What it
-  reads" are on other tabs of the site and are not fetched.
-- No rate limiting seen on the earlier `payload.json` route: on 2026-10-20 the whole S&P 500 (503
-  tickers) ran three times back to back from one home IP with
-  Playwright, about 1,500 requests in 8 minutes, one ticker after
-  another with no pause. Every run: 503 of 503, exit 0, no 403/429,
-  125–165 s each. Running several engines or machines in parallel was
-  not tested.
-- Only the ticker's stock-analysis page. No screener/stock-list pages.
-- The consensus label is the site's own string, never mapped through a
-  private lookup table.
-- Untested: non-USD tickers, and a `-` in a ticker symbol (a `.`, e.g.
-  `BRK.B`, is confirmed live).
-- No `local_e2e_test.py` — see `TESTING.md` for why a single ticker fetch
-  doesn't need one the way a paginated, proxy-rotating scraper does.
+### Does TipRanks have a public API?
 
-## Guides
+This repository does not use one. It reads the router state the server
+embeds in the ticker's stock-analysis page HTML, from the page's own HTTP
+response. `robots.txt` disallows `/api/*`, and the scraper stays off it; it
+re-checks the captured `robots.txt` at run time. See
+[What it reads](#what-it-reads).
 
-- [How to scrape TipRanks: step-by-step guide](https://2captcha.com/h/how-to-scrape-tipranks)
-- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+### Is there a TipRanks scraper API?
+
+No hosted API: this is a command-line tool you run yourself, and one command
+writes the rows to JSON or CSV with a `.meta.json` file beside them that
+records whether the run completed. To run it on a schedule, put the
+[Quick start](#quick-start) command in cron or a CI job.
+
+### Is it legal to scrape tipranks.com?
+
+This is not legal advice. Scraping public pages is permitted in many
+jurisdictions, but TipRanks' terms of use, copyright in its ratings and
+data-protection law differ between countries. The tool reads one public
+page per ticker without an account, and keeps off the paths `robots.txt`
+disallows. Keep the request rate low and do not collect personal data
+without a lawful basis.
+
+### Why does TipRanks block headless browsers or datacenter IPs?
+
+Since November 2026 the ticker page answers a datacentre IP with
+Cloudflare's managed challenge (HTTP 403, "Just a moment..."), and it did
+not clear within 40 s — for curl, headless and headful Chromium alike
+(2026-11-30), so the address decides rather than the browser. Through the
+2Captcha Scraping Browser API it answered on the first navigation. A run
+that cannot get through exits 3, never 4.
+
+### How do I run the TipRanks scraper on a server?
+
+Put a Scraping Browser API endpoint in `TIPRANKS_CDP_ENDPOINT` in `.env` and
+run the [Quick start](#quick-start) command with Playwright or pyppeteer
+(Selenium cannot authenticate one). A stored endpoint does not last:
+`tools/browser_endpoint.py` fetches a fresh one from your 2Captcha account
+right before a run, which is what the canary does. Branch on the exit code
+and on `status` in the `.meta.json`.
+
+### What fields does the scraper return?
+
+One row per ticker: `smart_score`, `consensus_rating_id` and `_label`,
+`analyst_count`, `buy_count`, `hold_count`, `sell_count`,
+`price_target_average`, `price_target_upside`, `current_price` and its
+date, `dividend_yield`, `last_earnings_date`, `next_earnings_date`,
+`company_name` and `currency`. Columns from the site's other tabs are kept
+in place but empty. See [What it reads](#what-it-reads).
+
+### How often does it break when tipranks.com changes?
+
+It broke in November 2026, when the `payload.json` endpoint it read began
+answering HTTP 404 for every ticker; the scraper now reads the ticker page
+itself (fixed 2026-12-01). The weekly canary runs three tickers through a
+Scraping Browser endpoint and was green on 2026-12-01. Fixes are recorded
+in [CHANGELOG.md](CHANGELOG.md).
 
 ## Related scrapers
 
