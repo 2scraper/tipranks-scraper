@@ -811,7 +811,9 @@ def _():
     assert proxy.has_auth
     masked = proxy.masked()
     assert "pass5678" not in masked
-    assert "user1234" in masked
+    # The login is hidden too: it names the 2Captcha account, and
+    # keeping it visible put it in public canary logs (2026-12-02).
+    assert "user1234" not in masked
 
 
 @check("proxy_pool.redact_credentials strips login:password out of an arbitrary string (an exception message is a log too)")
