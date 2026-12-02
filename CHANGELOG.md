@@ -117,6 +117,7 @@ All notable changes to this project are documented here. Format follows
 
 ### Fixed
 
+- **A proxy's login is no longer printed in logs.** `ProxyEntry.masked()` showed a proxy as `login=***@host:port`, hiding the password but not the login, which for a 2Captcha proxy names the account. Logs that print the proxy in use, the canary's included, now show `***:***@host:port`. Seen 2026-12-02 in this family's public canary logs.
 - A 404 or 400 is "ticker not found" only when it is the site's own not-found page for that ticker (its page state marks the ticker's route `notFound`). Any other answer without the ticker's data, such as `payload.json`'s `{"data":null,"error":"not found"}`, is a parser failure: the ticker is listed under `parser_failed_tickers`, and a run with no rows exits **5** (status `parser_failed`) instead of **4**. On 2026-11-27 the live canary got exit 4, `rating_count: 0`, for AAPL, MSFT and GOOGL this way.
 - The pyppeteer and Selenium proxy meter counts only `http://` / `https://` requests and responses that came over the network. Chrome's own loads (the `chrome://` new-tab page, `data:`, `blob:`), cache hits (`requestServedFromCache`, `fromDiskCache`, `fromPrefetchCache`, `fromServiceWorker`) and Chrome's error page count nothing. A sibling repo's Selenium run had counted about 2.8 MB of new-tab scripts while its proxy carried about 6 KB. The pyppeteer block sent once the budget is spent now reaches the page's own event loop even when the budget runs out on another thread.
 
