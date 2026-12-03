@@ -32,29 +32,29 @@ identical CLI, output schema and exit codes. JSON or CSV output.
   "ticker": "AAPL",
   "source": "tipranks",
   "source_url": "https://www.tipranks.com/stocks/aapl/stock-analysis",
-  "scraped_at": "2026-10-20T12:14:21.858402+00:00",
+  "scraped_at": "2026-12-01T08:49:33.472907+00:00",
   "company_name": "Apple",
   "currency": "USD",
   "smart_score": 7,
-  "smart_score_updated": "2026-10-20T00:00:00.000Z",
-  "consensus_rating_id": "moderateBuy",
+  "smart_score_updated": "2026-11-25T00:00:00.000Z",
+  "consensus_rating_id": "Moderate Buy",
   "consensus_rating_label": "Moderate Buy",
-  "analyst_count": 32,
-  "buy_count": 16,
-  "hold_count": 12,
-  "sell_count": 4,
-  "price_target_average": 337.17923076923074,
-  "price_target_upside": -0.016798184028602673,
-  "current_price": 342.94,
-  "current_price_asof": "2026-10-19T00:00:00.000Z",
-  "current_price_source": "daily",
-  "dividend_yield": 0.0031529322563209417,
-  "last_earnings_date": "2026-07-30T00:00:00.000Z",
-  "next_earnings_date": "2026-11-02T00:00:00.000Z"
+  "analyst_count": 28,
+  "buy_count": 15,
+  "hold_count": 7,
+  "sell_count": 6,
+  "price_target_average": 346.89652173913043,
+  "price_target_upside": -0.020066322770819208,
+  "current_price": 354,
+  "current_price_asof": "2026-11-30",
+  "current_price_source": "regular",
+  "dividend_yield": 0.0030225951638418076,
+  "last_earnings_date": "2026-11-02",
+  "next_earnings_date": "2027-02-04"
 }
 ```
 
-The core columns of the AAPL row in [sample_output.json](sample_output.json) (1 row, 63 columns), collected 2026-10-20 on the **earlier `payload.json` route**. On today's ticker page `consensus_rating_id` is the site's label verbatim (`"Moderate Buy"`, not `"moderateBuy"`), `current_price_source` reads `"regular"`, and the columns listed as always empty under [What it reads](#what-it-reads) are `null`.
+The core columns of the AAPL row in [sample_output.json](sample_output.json) (1 row, 63 columns), read from the ticker page on 2026-12-01 through the 2Captcha Scraping Browser API by the canary's `canary-live` job ([run 46610407982](https://github.com/2scraper/tipranks-scraper/actions/runs/46610407982)); the free path from a datacentre address was refused by Cloudflare the next day (exit 3). The other 41 columns — those listed as always empty under [What it reads](#what-it-reads) — are `null` in it.
 
 ## Requirements and access
 

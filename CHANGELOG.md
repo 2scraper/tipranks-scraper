@@ -101,6 +101,7 @@ All notable changes to this project are documented here. Format follows
 
 ### Changed
 
+- `sample_output.json` / `.csv` re-captured from the ticker page (AAPL, 2026-12-01, the canary's `canary-live` run through the Scraping Browser API). The previous sample (2026-10-20) came from the retired `payload.json` route and filled columns the page does not carry; README's Example output shows the new row.
 - Every engine (and `--scraper-api`) reads `https://www.tipranks.com/stocks/{ticker}/stock-analysis` and takes the data from the router state the site's server embeds in that page's HTML (TanStack Start, seroval syntax). It is read as data by a small reader for the literal syntax the page uses, never executed. The page's own script removes that state from the DOM once it runs, so Playwright and pyppeteer read the document's HTTP body, and Selenium re-reads the document with an in-page `fetch` (a second request for the page unless the browser's cache answers it).
 - Every engine gives a Cloudflare challenge on the page 20 s to clear itself before it reports the ticker blocked.
 - pyppeteer takes the page document from its `response` events, not from `goto()`'s return value: over the Scraping Browser the page makes a same-document navigation of its own after loading, and a `goto()` issued meanwhile returned `None` with the previous ticker's URL, so every ticker after the first came back empty.
