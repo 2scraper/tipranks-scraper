@@ -47,24 +47,36 @@ import requests
 
 from proxy_pool import redact_credentials
 
-_SCRAPING_BROWSER_RE = re.compile(r"^(?P<scheme>wss?://)(?P<user>[^:@/]+?)-zone-scraping_browser(?P<opts>[^:@/]*):(?P<rest>[^@]+@.+)$")
+# The login is taken as a whole: the dashboard gives it as
+# `LOGIN-country-xx-pid-ID`, with no `-zone-` segment, and older copies carry
+# `LOGIN-zone-scraping_browser-...`. Only the `-country-`/`-pid-` segments are
+# rewritten; every other segment stays where it is.
+_SCRAPING_BROWSER_RE = re.compile(r"^(?P<scheme>wss?://)(?P<user>[^:@/]+):(?P<rest>[^@]+@.+)$")
+
+
+def _set_segment(user: str, key: str, value: str, before: Optional[str] = None) -> str:
+    seg = re.compile(rf"-{key}-[^-]+")
+    if seg.search(user):
+        return seg.sub(lambda _m: f"-{key}-{value}", user, count=1)
+    if before and f"-{before}-" in user:
+        return user.replace(f"-{before}-", f"-{key}-{value}-{before}-", 1)
+    return f"{user}-{key}-{value}"
 
 
 def scraping_browser_url(endpoint: str, *, country: Optional[str] = None, profile_id: Optional[str] = None) -> str:
     """`endpoint` with `-country-`/`-pid-` set to the given values; the
     rest of the login, the password and the host are kept as they are.
     Raises ValueError (without echoing the endpoint, which carries a
-    password) when it is not a Scraping Browser connection string."""
-    m = _SCRAPING_BROWSER_RE.match(endpoint or "")
+    password) when it is not a ws:// URL with a login and a password."""
+    m = _SCRAPING_BROWSER_RE.match((endpoint or "").strip())
     if not m:
-        raise ValueError("not a 2Captcha Scraping Browser endpoint (expected ws://{login}-zone-scraping_browser...:{password}@host:port)")
-    opts = dict(re.findall(r"-(country|pid)-([^-]+)", m.group("opts")))
+        raise ValueError("not a 2Captcha Scraping Browser endpoint (expected ws://{login}-country-{cc}-pid-{profileId}:{password}@host:port, as the dashboard gives it)")
+    user = m.group("user")
     if country:
-        opts["country"] = country
+        user = _set_segment(user, "country", country, before="pid")
     if profile_id:
-        opts["pid"] = profile_id
-    suffix = "".join(f"-{k}-{opts[k]}" for k in ("country", "pid") if k in opts)
-    return f"{m.group('scheme')}{m.group('user')}-zone-scraping_browser{suffix}:{m.group('rest')}"
+        user = _set_segment(user, "pid", profile_id)
+    return f"{m.group('scheme')}{user}:{m.group('rest')}"
 
 API_BASE = "https://api.2captcha.com"
 SCRAPER_API_BASE = "https://scraper.2captcha.com"
@@ -229,7 +241,9 @@ class TwoCaptchaClient:
         self, endpoint: str, *, country: Optional[str] = None, profile_id: Optional[str] = None
     ) -> str:
         """Returns the caller's own Scraping Browser endpoint
-        (`ws://{login}-zone-scraping_browser[-country-cc][-pid-id]:{password}@host:port`)
+        (`ws://{login}-country-{cc}-pid-{profileId}:{password}@host:port` as the
+        dashboard gives it; a login that also carries a `-zone-` segment is kept
+        as given)
         with its country and profile id replaced when given. Its login and
         password are the Scraping Browser's own credentials, not the API
         key: a URL built from the key is refused with "401 Unauthorized
