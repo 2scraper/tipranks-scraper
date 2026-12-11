@@ -720,7 +720,7 @@ def _():
     assert env_config._is_placeholder("")
     assert env_config._is_placeholder(None)
     assert env_config._is_placeholder(
-        "ws://{login}-zone-scraping_browser-country-{cc}-pid-{profileId}:{password}@cb.2captcha.com:9222"
+        "ws://{login}-country-{cc}-pid-{profileId}:{password}@cb.2captcha.com:9222"
     )
     assert not env_config._is_placeholder("a-real-looking-value-123")
 
@@ -896,6 +896,22 @@ def _():
             cdp_url = captured.get("cdp_url")
             assert cdp_url == "ws://sbuser-zone-scraping_browser-country-us-pid-smoke-test-profile:sbpass@cb.2captcha.com:9222", (
                 f"{mod.__name__}: cdp_url not built from the endpoint's own login/password with the requested country/profile: {cdp_url!r}"
+            )
+
+            # The dashboard's own shape (no -zone-) must reach the fetch too, not exit 2.
+            captured.clear()
+            with tempfile.TemporaryDirectory() as td:
+                rc = mod.main([
+                    "--ticker", "AAPL",
+                    "--twocaptcha-key", "fake-key-for-test-only",
+                    "--cdp-endpoint", "ws://sbuser-country-de-pid-old:sbpass@cb.2captcha.com:9222",
+                    "--scraper-api", "--scraper-api-cdp",
+                    "--scraper-api-country", "us", "--scraper-api-profile-id", "smoke-test-profile",
+                    "--out", str(Path(td) / "out.json"), "--allow-empty",
+                ])
+            assert rc != ow.EXIT_BAD_USAGE, f"{mod.__name__}: the dashboard's endpoint (no -zone-) was refused as bad usage"
+            assert captured.get("cdp_url") == "ws://sbuser-country-us-pid-smoke-test-profile:sbpass@cb.2captcha.com:9222", (
+                f"{mod.__name__}: dashboard endpoint not carried through: {captured.get('cdp_url')!r}"
             )
             assert "fake-key-for-test-only" not in cdp_url, f"{mod.__name__}: the API key leaked into the Scraping Browser login"
 
@@ -1760,11 +1776,29 @@ def _():
     assert scraping_browser_url(base) == base
     assert scraping_browser_url(base, country="de") == "ws://abc-zone-scraping_browser-country-de-pid-p1:secretpw@cb.2captcha.com:9222"
     assert scraping_browser_url("ws://abc-zone-scraping_browser:pw@h:1", profile_id="p9") == "ws://abc-zone-scraping_browser-pid-p9:pw@h:1"
-    try:
-        scraping_browser_url("ws://plainuser:secretpw@host:9222")
-        raise AssertionError("expected ValueError")
-    except ValueError as exc:
-        assert "secretpw" not in str(exc)
+    for bad in ("http://plainuser:secretpw@host:9222", "ws://plainuser-secretpw@host:9222",
+                "ws://:secretpw@host:9222"):
+        try:
+            scraping_browser_url(bad)
+            raise AssertionError(f"expected ValueError for a non-endpoint ({bad.split(':')[0]})")
+        except ValueError as exc:
+            assert "secretpw" not in str(exc)
+
+
+@check("scraping_browser_url takes the Browser API endpoint as the dashboard gives it (no -zone- segment)")
+def _():
+    from scraper_api_client import scraping_browser_url
+
+    # 2026-11-27: the dashboard's endpoint is LOGIN-country-xx-pid-ID. A parser
+    # that required `-zone-scraping_browser` refused it as "not a 2Captcha
+    # Scraping Browser endpoint", so --scraper-api-cdp exited 2 on a correct one.
+    dash = "ws://abc-country-us-pid-p1:secretpw@cb.2captcha.com:9222"
+    assert scraping_browser_url(dash) == dash
+    assert scraping_browser_url(dash, country="de") == "ws://abc-country-de-pid-p1:secretpw@cb.2captcha.com:9222"
+    assert scraping_browser_url(dash, country="de", profile_id="p2") == "ws://abc-country-de-pid-p2:secretpw@cb.2captcha.com:9222"
+    # a login without a country gets one before -pid-, as the dashboard orders them
+    assert scraping_browser_url("ws://abc-pid-p1:pw@h:1", country="de") == "ws://abc-country-de-pid-p1:pw@h:1"
+    assert scraping_browser_url("ws://abc:pw@h:1", country="de", profile_id="p9") == "ws://abc-country-de-pid-p9:pw@h:1"
 
 
 @check("user_agent_from reads the live Fingerprint API shape (userAgent.userAgent, then navigator.userAgent)")
